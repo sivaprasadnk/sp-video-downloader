@@ -1,3 +1,4 @@
+import 'dart:convert';
 import 'dart:io';
 
 import 'package:flutter/material.dart';
@@ -43,6 +44,9 @@ class _FakeUniversalStorageService extends UniversalStorageService {
     items: [],
   );
   final List<String> requestedWhatsAppVariants = [];
+  List<WhatsAppStatusMediaItem>? itemsOnGrant;
+  final Map<String, String> videoThumbnailsByVideoPath = {};
+  final List<String> generatedThumbRequests = [];
   final List<WhatsAppStatusMediaItem> savedWhatsAppItems = [];
   final List<WhatsAppStatusMediaItem> sharedWhatsAppItems = [];
 
@@ -73,15 +77,21 @@ class _FakeUniversalStorageService extends UniversalStorageService {
 
   @override
   Future<bool> requestWhatsAppStatusAccess({
-    String variant = 'whatsapp',
+    String variant = 'auto',
   }) async {
     requestedWhatsAppVariants.add(variant);
     whatsappSnapshot = WhatsAppStatusFolderSnapshot(
       hasAccess: true,
       requiresSafGrant: false,
-      items: whatsappSnapshot.items,
+      items: itemsOnGrant ?? whatsappSnapshot.items,
     );
     return true;
+  }
+
+  @override
+  Future<String?> generateVideoThumbnail(String videoPath) async {
+    generatedThumbRequests.add(videoPath);
+    return videoThumbnailsByVideoPath[videoPath];
   }
 
   @override
@@ -89,6 +99,9 @@ class _FakeUniversalStorageService extends UniversalStorageService {
     WhatsAppStatusMediaItem statusItem,
   ) async {
     savedWhatsAppItems.add(statusItem);
+    final thumb = statusItem.thumbnailPath.isNotEmpty
+        ? statusItem.thumbnailPath
+        : (videoThumbnailsByVideoPath[statusItem.filePath] ?? '');
     final rec = SavedUniversalMediaRecord(
       id: '${statusItem.id}_12345',
       platform: MediaPlatform.whatsapp,
@@ -97,7 +110,7 @@ class _FakeUniversalStorageService extends UniversalStorageService {
       qualityLabel: statusItem.qualityLabel,
       container: statusItem.container,
       filePath: statusItem.filePath,
-      thumbnailUrl: '',
+      thumbnailUrl: thumb,
       savedAt: DateTime(2026, 11, 29),
       sizeBytes: statusItem.sizeBytes,
       savedToGallery: true,
@@ -502,7 +515,7 @@ void main() {
 
       // Version is pinned at bottom of Drawer
       expect(find.byKey(const ValueKey('drawer_version_label')), findsOneWidget);
-      expect(find.text('v1.0.1 (Build 2)'), findsOneWidget);
+      expect(find.text('v1.0.4 (Build 5)'), findsOneWidget);
 
       // Toggle Appearance in Drawer
       expect(vm.isDarkMode, isTrue);
@@ -522,7 +535,7 @@ void main() {
       expect(find.byType(Drawer), findsNothing);
       expect(find.byType(SnackBar), findsOneWidget);
       expect(
-        find.text('You are on the latest version (v1.0.1 (Build 2)).'),
+        find.text('You are on the latest version (v1.0.4 (Build 5)).'),
         findsOneWidget,
       );
 
@@ -530,7 +543,7 @@ void main() {
       await tester.tap(find.byKey(const ValueKey('appbar_menu_btn')));
       await tester.pumpAndSettle();
       expect(
-        find.text('You are up to date (v1.0.1 (Build 2))'),
+        find.text('You are up to date (v1.0.4 (Build 5))'),
         findsOneWidget,
       );
 
@@ -1670,6 +1683,126 @@ void main() {
         findsOneWidget,
       );
     });
+
+    testWidgets(
+        'automatically requests access and lists WhatsApp statuses without tapping folder button, and renders video thumbnails',
+        (tester) async {
+      // Valid 1x1 PNG bytes for Image.file rendering
+      const png1x1 = <int>[
+        0x89, 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A,
+        0x00, 0x00, 0x00, 0x0D, 0x49, 0x48, 0x44, 0x52,
+        0x00, 0x00, 0x00, 0x01, 0x00, 0x00, 0x00, 0x01,
+        0x08, 0x06, 0x00, 0x00, 0x00, 0x1F, 0x15, 0xC4,
+        0x89, 0x00, 0x00, 0x00, 0x0A, 0x49, 0x44, 0x41,
+        0x54, 0x78, 0x9C, 0x63, 0x00, 0x01, 0x00, 0x00,
+        0x05, 0x00, 0x01, 0x0D, 0x0A, 0x2D, 0xB4, 0x00,
+        0x00, 0x00, 0x00, 0x49, 0x45, 0x4E, 0x44, 0xAE,
+        0x42, 0x60, 0x82,
+      ];
+
+      late Directory tempDir;
+      late File cachedThumbFile;
+      late File generatedThumbFile;
+      await tester.runAsync(() async {
+        tempDir = await Directory.systemTemp.createTemp('wa_thumb_test_');
+        cachedThumbFile = File('${tempDir.path}/cached_vid_thumb.png');
+        generatedThumbFile = File('${tempDir.path}/generated_vid_thumb.png');
+        await cachedThumbFile.writeAsBytes(png1x1);
+        await generatedThumbFile.writeAsBytes(png1x1);
+      });
+      addTearDown(() async {
+        if (tempDir.existsSync()) {
+          tempDir.deleteSync(recursive: true);
+        }
+      });
+
+      final vidWithCachedThumb = WhatsAppStatusMediaItem(
+        id: 'wa_vid_cached',
+        fileName: 'status_1.mp4',
+        filePath: '${tempDir.path}/status_1.mp4',
+        container: 'MP4',
+        isVideo: true,
+        sizeBytes: 1572864,
+        modifiedAt: DateTime(2026, 12, 4, 15, 0),
+        thumbnailPath: cachedThumbFile.path,
+      );
+      final vidNeedsLazyThumb = WhatsAppStatusMediaItem(
+        id: 'wa_vid_lazy',
+        fileName: 'status_2.mp4',
+        filePath: '${tempDir.path}/status_2.mp4',
+        container: 'MP4',
+        isVideo: true,
+        sizeBytes: 2097152,
+        modifiedAt: DateTime(2026, 12, 4, 14, 0),
+      );
+
+      final fakeStorage = _FakeUniversalStorageService([])
+        ..whatsappSnapshot = const WhatsAppStatusFolderSnapshot(
+          hasAccess: false,
+          requiresSafGrant: true,
+          items: [],
+        )
+        ..itemsOnGrant = [vidWithCachedThumb, vidNeedsLazyThumb]
+        ..videoThumbnailsByVideoPath['${tempDir.path}/status_2.mp4'] =
+            generatedThumbFile.path;
+
+      final vm = UniversalDownloaderViewModel(
+        storageService: fakeStorage,
+        updateService: _FakeAppUpdateService(),
+      );
+      await tester.runAsync(() => vm.initialize(onSharedLinkReceived: (_) {}));
+
+      await tester.pumpWidget(
+        UniversalVideoDownloaderApp(
+          viewModel: vm,
+          enableLaunchSideEffects: false,
+        ),
+      );
+      await tester.pumpAndSettle();
+
+      // Navigate to Download WhatsApp Status from drawer
+      await tester.tap(find.byKey(const ValueKey('appbar_menu_btn')));
+      await tester.pumpAndSettle();
+      await tester.tap(find.byKey(const ValueKey('drawer_whatsapp_status_tile')));
+      await tester.pumpAndSettle();
+
+      // Permission was automatically requested ('auto') and files are listed automatically
+      expect(fakeStorage.requestedWhatsAppVariants, ['auto']);
+      expect(find.byKey(const ValueKey('wa_grant_access_btn')), findsNothing);
+      expect(find.text('All Statuses (2)'), findsOneWidget);
+      expect(find.text('Videos (2)'), findsOneWidget);
+
+      // Both video cards render Image.file video thumbnails
+      expect(
+        find.byKey(ValueKey('local_thumb_${cachedThumbFile.path}')),
+        findsOneWidget,
+      );
+      expect(
+        fakeStorage.generatedThumbRequests,
+        contains('${tempDir.path}/status_2.mp4'),
+      );
+      expect(
+        find.byKey(ValueKey('local_thumb_${generatedThumbFile.path}')),
+        findsOneWidget,
+      );
+
+      // Save the video status and verify Saved Library also renders its video thumbnail
+      final lazySaveBtn = find.byKey(const ValueKey('wa_save_btn_wa_vid_lazy'));
+      await tester.ensureVisible(lazySaveBtn);
+      await tester.pumpAndSettle();
+      await tester.tap(lazySaveBtn);
+      await tester.pumpAndSettle();
+
+      await tester.pageBack();
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('Saved Library'));
+      await tester.pumpAndSettle();
+
+      expect(
+        find.byKey(ValueKey('local_thumb_${generatedThumbFile.path}')),
+        findsWidgets,
+      );
+    });
   });
 
   group('Shared video highest-quality prompt dialog & Saved Library transition',
@@ -2020,6 +2153,124 @@ void main() {
       expect(tester.takeException(), isNull);
     });
   });
+
+  group('Background download service progress & tap-to-open notification', () {
+    testWidgets(
+        'streams native background download percent updates, saves video, and opens Saved Library preview when notification is tapped',
+        (tester) async {
+      final bgStorage = _BackgroundServiceFakeStorageService();
+      final stubExtractor = _SharedPromptStubExtractorService(
+        onDownload: (_, dest) async => dest,
+      );
+      final vm = UniversalDownloaderViewModel(
+        extractorService: stubExtractor,
+        storageService: bgStorage,
+        updateService: _FakeAppUpdateService(),
+      );
+
+      await tester.pumpWidget(
+        UniversalVideoDownloaderApp(
+          viewModel: vm,
+          enableLaunchSideEffects: false,
+        ),
+      );
+      await tester.pumpAndSettle();
+
+      await vm.extractFromUrl('https://www.instagram.com/reel/LargeBgVideo1/');
+      await tester.pumpAndSettle();
+
+      final stream = vm.currentMedia!.videoStreams.first;
+      final downloadFuture = vm.downloadStream(stream);
+      await tester.pump();
+
+      expect(bgStorage.startedStreams.map((s) => s.id), [stream.id]);
+
+      // Emit 45% background notification/service progress
+      bgStorage.emitEvent({
+        'mediaId': vm.currentMedia!.id,
+        'streamId': stream.id,
+        'streamLabel': '${stream.label} (${stream.qualityLabel})',
+        'phase': 'downloading',
+        'receivedBytes': 47185920,
+        'totalBytes': 104857600,
+      });
+      await tester.pump();
+
+      expect(vm.activeDownload, isNotNull);
+      expect(vm.activeDownload!.stageLabel, contains('45%'));
+
+      // Complete background download and persist record
+      final completedRec = SavedUniversalMediaRecord(
+        id: 'bg_saved_rec_1',
+        platform: MediaPlatform.instagram,
+        title: 'Large Background Video',
+        author: '@creator',
+        qualityLabel: stream.qualityLabel,
+        container: 'MP4',
+        filePath: '/tmp/large_bg_video.mp4',
+        thumbnailUrl: '',
+        savedAt: DateTime(2026, 12, 4, 17, 25),
+        sizeBytes: 104857600,
+        savedToGallery: true,
+        sourceUrl: 'https://www.instagram.com/reel/LargeBgVideo1/',
+      );
+      bgStorage._records.insert(0, completedRec);
+      bgStorage.emitEvent({
+        'mediaId': vm.currentMedia!.id,
+        'streamId': stream.id,
+        'streamLabel': '${stream.label} (${stream.qualityLabel})',
+        'phase': 'completed',
+        'receivedBytes': 104857600,
+        'totalBytes': 104857600,
+        'recordJson': jsonEncode(completedRec.toJson()),
+      });
+
+      final ok = await downloadFuture;
+      await tester.pumpAndSettle();
+
+      expect(ok, isTrue);
+      expect(vm.activeDownload, isNull);
+      expect(vm.lastSavedRecord?.id, 'bg_saved_rec_1');
+
+      // Simulate tapping the "Download Complete — Tap to open & play" notification
+      await vm.openSavedRecordById('bg_saved_rec_1');
+      await tester.pump();
+      await tester.pump(const Duration(milliseconds: 300));
+
+      expect(find.text('OFFLINE PLAYER'), findsOneWidget);
+      expect(find.byType(UniversalMediaPreviewDialog), findsOneWidget);
+    });
+  });
+}
+
+class _BackgroundServiceFakeStorageService extends _FakeUniversalStorageService {
+  _BackgroundServiceFakeStorageService() : super([]);
+
+  void Function(Map<String, dynamic> event)? _handler;
+  final List<MediaStreamOption> startedStreams = [];
+
+  @override
+  bool get supportsNativeBackgroundDownload => true;
+
+  @override
+  void setBackgroundDownloadEventHandler(
+    void Function(Map<String, dynamic> event)? handler,
+  ) {
+    _handler = handler;
+  }
+
+  @override
+  Future<bool> startNativeBackgroundDownload({
+    required ExtractedMediaDetails media,
+    required MediaStreamOption stream,
+  }) async {
+    startedStreams.add(stream);
+    return true;
+  }
+
+  void emitEvent(Map<String, dynamic> event) {
+    _handler?.call(event);
+  }
 }
 
 class _PairedStubExtractorService extends UniversalExtractorService {

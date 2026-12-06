@@ -287,10 +287,19 @@ class SavedUniversalMediaRecord {
   final String caption;
   final String? publicDownloadsUri;
 
-  bool get isVideo =>
-      container.toLowerCase() == 'mp4' ||
-      container.toLowerCase() == 'mov' ||
-      container.toLowerCase() == 'webm';
+  bool get isVideo {
+    final ext = container.toLowerCase();
+    return ext == 'mp4' ||
+        ext == 'mov' ||
+        ext == 'webm' ||
+        ext == '3gp' ||
+        ext == 'mkv';
+  }
+
+  bool get isImage {
+    final ext = container.toLowerCase();
+    return ext == 'jpg' || ext == 'jpeg' || ext == 'png' || ext == 'webp';
+  }
 
   /// Returns the clean caption (or title fallback) for sharing, without any platform suffix.
   String get shareCaption {
@@ -379,6 +388,7 @@ class WhatsAppStatusMediaItem {
     required this.sizeBytes,
     required this.modifiedAt,
     this.sourceApp = 'WhatsApp',
+    this.thumbnailPath = '',
   });
 
   final String id;
@@ -389,6 +399,7 @@ class WhatsAppStatusMediaItem {
   final int sizeBytes;
   final DateTime modifiedAt;
   final String sourceApp; // 'WhatsApp' or 'WhatsApp Business'
+  final String thumbnailPath;
 
   String get formattedSize {
     final mb = sizeBytes / (1024 * 1024);
@@ -412,7 +423,7 @@ class WhatsAppStatusMediaItem {
       qualityLabel: qualityLabel,
       container: container,
       filePath: filePath,
-      thumbnailUrl: '',
+      thumbnailUrl: thumbnailPath,
       savedAt: modifiedAt,
       sizeBytes: sizeBytes,
       savedToGallery: false,
@@ -433,6 +444,7 @@ class WhatsAppStatusMediaItem {
       sizeBytes: (map['sizeBytes'] as num?)?.toInt() ?? 0,
       modifiedAt: DateTime.fromMillisecondsSinceEpoch(modMs),
       sourceApp: (map['sourceApp'] as String?) ?? 'WhatsApp',
+      thumbnailPath: (map['thumbnailPath'] as String?) ?? '',
     );
   }
 }

@@ -148,10 +148,36 @@ class StudioNavigationDrawer extends StatelessWidget {
                     iconColor: const Color(0xFF25D366),
                     title: 'Download WhatsApp Status',
                     subtitle: 'Save friends\' status photos & videos',
-                    trailing: Icon(
-                      Icons.chevron_right_rounded,
-                      size: 18,
-                      color: palette.textMuted,
+                    trailing: Row(
+                      mainAxisSize: MainAxisSize.min,
+                      children: [
+                        if (viewModel.whatsappStatuses.isNotEmpty) ...[
+                          Container(
+                            padding: const EdgeInsets.symmetric(
+                              horizontal: 7,
+                              vertical: 2,
+                            ),
+                            decoration: BoxDecoration(
+                              color: const Color(0xFF25D366),
+                              borderRadius: BorderRadius.circular(999),
+                            ),
+                            child: Text(
+                              '${viewModel.whatsappStatuses.length}',
+                              style: const TextStyle(
+                                color: Colors.white,
+                                fontSize: 10.5,
+                                fontWeight: FontWeight.w900,
+                              ),
+                            ),
+                          ),
+                          const SizedBox(width: 4),
+                        ],
+                        Icon(
+                          Icons.chevron_right_rounded,
+                          size: 18,
+                          color: palette.textMuted,
+                        ),
+                      ],
                     ),
                     onTap: () {
                       Navigator.of(context).pop();

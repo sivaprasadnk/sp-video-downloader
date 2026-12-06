@@ -1,3 +1,5 @@
+import 'dart:async';
+import 'dart:convert';
 import 'dart:io';
 
 import 'package:flutter/foundation.dart';
@@ -16,7 +18,9 @@ class UniversalDownloaderViewModel extends ChangeNotifier {
   })  : _extractor = extractorService ?? UniversalExtractorService(),
         _storage = storageService ?? UniversalStorageService(),
         _updateService = updateService ?? AppUpdateService(),
-        _shareRetryDelay = shareRetryDelay;
+        _shareRetryDelay = shareRetryDelay {
+    _storage.setBackgroundDownloadEventHandler(_handleBackgroundDownloadEvent);
+  }
 
   static const MethodChannel _shareChannel = MethodChannel(
     'dev.sivaprasadnk.universal_video_downloader_mobile/share_intent',
@@ -70,6 +74,22 @@ class UniversalDownloaderViewModel extends ChangeNotifier {
     }
   }
 
+  SavedUniversalMediaRecord? _pendingOpenSavedRecord;
+  SavedUniversalMediaRecord? get pendingOpenSavedRecord =>
+      _pendingOpenSavedRecord;
+
+  int _openSavedRecordNonce = 0;
+  int get openSavedRecordNonce => _openSavedRecordNonce;
+
+  void clearPendingOpenSavedRecord() {
+    if (_pendingOpenSavedRecord != null) {
+      _pendingOpenSavedRecord = null;
+      notifyListeners();
+    }
+  }
+
+  Completer<bool>? _activeBgDownloadCompleter;
+
   ActiveDownloadProgress? _activeDownload;
   ActiveDownloadProgress? get activeDownload => _activeDownload;
   String? get activeDownloadStreamId => _activeDownload?.streamId;
@@ -114,6 +134,9 @@ class UniversalDownloaderViewModel extends ChangeNotifier {
   bool _requiresWhatsAppSafGrant = false;
   bool get requiresWhatsAppSafGrant => _requiresWhatsAppSafGrant;
 
+  bool _hasAttemptedAutoWhatsAppPermission = false;
+  Future<void>? _inFlightWhatsAppLoad;
+
   final Set<String> _savedWhatsAppStatusIds = {};
   final Set<String> _savingWhatsAppStatusIds = {};
 
@@ -145,6 +168,15 @@ class UniversalDownloaderViewModel extends ChangeNotifier {
     _appVersionInfo = await _updateService.getCurrentVersionInfo();
     notifyListeners();
 
+    // Preload WhatsApp statuses automatically when already readable.
+    loadWhatsAppStatuses();
+
+    // Re-attach to any active native background download (e.g., if Activity was killed mid-download).
+    final activeBg = await _storage.getActiveBackgroundDownload();
+    if (activeBg != null) {
+      _applyBackgroundDownloadProgressEvent(activeBg);
+    }
+
     _shareChannel.setMethodCallHandler((call) async {
       if (call.method == 'onSharedText') {
         final raw = call.arguments as String?;
@@ -155,10 +187,22 @@ class UniversalDownloaderViewModel extends ChangeNotifier {
           onSharedLinkReceived(clean);
           await handleIncomingSharedLink(clean);
         }
+      } else if (call.method == 'onOpenSavedRecord') {
+        final recordId = call.arguments as String?;
+        if (recordId != null && recordId.trim().isNotEmpty) {
+          await openSavedRecordById(recordId.trim());
+        }
       }
     });
 
     try {
+      final openRecId =
+          await _shareChannel.invokeMethod<String>('getInitialOpenRecordId');
+      if (openRecId != null && openRecId.trim().isNotEmpty) {
+        await openSavedRecordById(openRecId.trim());
+        return;
+      }
+
       final initialShared =
           await _shareChannel.invokeMethod<String>('getInitialSharedText');
       if (initialShared != null && initialShared.trim().isNotEmpty) {
@@ -172,6 +216,17 @@ class UniversalDownloaderViewModel extends ChangeNotifier {
       }
     } catch (_) {
       await checkClipboardForMediaUrl();
+    }
+  }
+
+  Future<void> openSavedRecordById(String recordId) async {
+    _savedRecords = await _storage.loadSavedRecords();
+    final match = _savedRecords.where((r) => r.id == recordId).firstOrNull ??
+        (_savedRecords.isNotEmpty ? _savedRecords.first : null);
+    if (match != null) {
+      _pendingOpenSavedRecord = match;
+      _openSavedRecordNonce++;
+      notifyListeners();
     }
   }
 
@@ -335,6 +390,26 @@ class UniversalDownloaderViewModel extends ChangeNotifier {
       phase: DownloadPhase.connecting,
     );
     notifyListeners();
+
+    if (_storage.supportsNativeBackgroundDownload) {
+      final completer = Completer<bool>();
+      _activeBgDownloadCompleter = completer;
+      try {
+        final started = await _storage.startNativeBackgroundDownload(
+          media: media,
+          stream: stream,
+        );
+        if (started) {
+          return await completer.future;
+        }
+      } catch (_) {
+        // Fall through to in-isolate download if foreground service launch fails.
+      } finally {
+        if (identical(_activeBgDownloadCompleter, completer)) {
+          _activeBgDownloadCompleter = null;
+        }
+      }
+    }
 
     File? tempFile;
     File? tempVideoFile;
@@ -503,10 +578,121 @@ class UniversalDownloaderViewModel extends ChangeNotifier {
     _extractGeneration++;
     _downloadGeneration++;
     _extractor.cancelActiveOperations();
+    _storage.cancelNativeBackgroundDownload();
+    final pendingBg = _activeBgDownloadCompleter;
+    _activeBgDownloadCompleter = null;
+    if (pendingBg != null && !pendingBg.isCompleted) {
+      pendingBg.complete(false);
+    }
     _activeDownload = null;
     _isExtracting = false;
     _statusMessage = 'Cancelled active operation.';
     notifyListeners();
+  }
+
+  void _applyBackgroundDownloadProgressEvent(Map<String, dynamic> event) {
+    final phaseStr = (event['phase'] as String?) ?? 'downloading';
+    final phase = switch (phaseStr) {
+      'connecting' => DownloadPhase.connecting,
+      'downloading' => DownloadPhase.downloading,
+      'merging' => DownloadPhase.merging,
+      'saving' => DownloadPhase.saving,
+      'completed' => DownloadPhase.completed,
+      'failed' => DownloadPhase.failed,
+      'cancelled' => DownloadPhase.cancelled,
+      _ => DownloadPhase.downloading,
+    };
+
+    if (phase == DownloadPhase.connecting ||
+        phase == DownloadPhase.downloading ||
+        phase == DownloadPhase.merging ||
+        phase == DownloadPhase.saving) {
+      _activeDownload = ActiveDownloadProgress(
+        mediaId: (event['mediaId'] as String?) ?? '',
+        streamId: (event['streamId'] as String?) ?? '',
+        streamLabel: (event['streamLabel'] as String?) ?? 'Video',
+        phase: phase,
+        receivedBytes: (event['receivedBytes'] as num?)?.toInt() ?? 0,
+        totalBytes: (event['totalBytes'] as num?)?.toInt() ?? 0,
+        stagePrefix: event['stagePrefix'] as String?,
+      );
+      notifyListeners();
+    }
+  }
+
+  Future<void> _handleBackgroundDownloadEvent(
+    Map<String, dynamic> event,
+  ) async {
+    final phaseStr = (event['phase'] as String?) ?? '';
+    final streamId = (event['streamId'] as String?) ?? '';
+
+    if (phaseStr == 'connecting' ||
+        phaseStr == 'downloading' ||
+        phaseStr == 'merging' ||
+        phaseStr == 'saving') {
+      _applyBackgroundDownloadProgressEvent(event);
+      return;
+    }
+
+    if (phaseStr == 'completed') {
+      SavedUniversalMediaRecord? parsedRecord;
+      final rawJson = event['recordJson'] as String?;
+      if (rawJson != null && rawJson.isNotEmpty) {
+        try {
+          final decoded = jsonDecode(rawJson);
+          if (decoded is Map<String, dynamic>) {
+            parsedRecord = SavedUniversalMediaRecord.fromJson(decoded);
+          }
+        } catch (_) {}
+      }
+      _savedRecords = await _storage.loadSavedRecords();
+      final saved = parsedRecord ??
+          (_savedRecords.isNotEmpty ? _savedRecords.first : null);
+      _activeDownload = null;
+      if (saved != null) {
+        _lastSavedRecord = saved;
+        _lastSavedStreamId = streamId;
+        _streamErrors.remove(streamId);
+        _statusMessage = saved.savedToGallery
+            ? 'Saved to Gallery (${saved.formattedSize})'
+            : 'Saved to Downloads (${saved.formattedSize})';
+      }
+      final completer = _activeBgDownloadCompleter;
+      _activeBgDownloadCompleter = null;
+      if (completer != null && !completer.isCompleted) {
+        completer.complete(true);
+      }
+      notifyListeners();
+      return;
+    }
+
+    if (phaseStr == 'cancelled') {
+      _activeDownload = null;
+      _statusMessage = 'Download cancelled.';
+      final completer = _activeBgDownloadCompleter;
+      _activeBgDownloadCompleter = null;
+      if (completer != null && !completer.isCompleted) {
+        completer.complete(false);
+      }
+      notifyListeners();
+      return;
+    }
+
+    if (phaseStr == 'failed') {
+      _activeDownload = null;
+      final err = (event['error'] as String?) ?? 'Download failed.';
+      if (streamId.isNotEmpty) {
+        _streamErrors[streamId] = err;
+      } else {
+        _errorMessage = err;
+      }
+      final completer = _activeBgDownloadCompleter;
+      _activeBgDownloadCompleter = null;
+      if (completer != null && !completer.isCompleted) {
+        completer.complete(false);
+      }
+      notifyListeners();
+    }
   }
 
   Future<void> shareRecord(
@@ -559,16 +745,61 @@ class UniversalDownloaderViewModel extends ChangeNotifier {
     return _updateService.triggerUpdateDownload(candidate);
   }
 
-  Future<void> loadWhatsAppStatuses() async {
-    if (_isLoadingWhatsAppStatuses) return;
+  Future<void> loadWhatsAppStatuses({
+    bool autoRequestPermissionIfNeeded = false,
+  }) async {
+    if (_inFlightWhatsAppLoad != null) {
+      await _inFlightWhatsAppLoad;
+      if (autoRequestPermissionIfNeeded &&
+          !_hasWhatsAppStatusAccess &&
+          _whatsappStatuses.isEmpty &&
+          !_hasAttemptedAutoWhatsAppPermission) {
+        await requestWhatsAppStatusAccess(variant: 'auto');
+      }
+      return;
+    }
+
+    final future = _performLoadWhatsAppStatuses(
+      autoRequestPermissionIfNeeded: autoRequestPermissionIfNeeded,
+    );
+    _inFlightWhatsAppLoad = future;
+    try {
+      await future;
+    } finally {
+      if (identical(_inFlightWhatsAppLoad, future)) {
+        _inFlightWhatsAppLoad = null;
+      }
+    }
+  }
+
+  Future<void> _performLoadWhatsAppStatuses({
+    required bool autoRequestPermissionIfNeeded,
+  }) async {
     _isLoadingWhatsAppStatuses = true;
     notifyListeners();
 
     try {
-      final snapshot = await _storage.getWhatsAppStatuses();
+      var snapshot = await _storage.getWhatsAppStatuses();
       _hasWhatsAppStatusAccess = snapshot.hasAccess;
       _requiresWhatsAppSafGrant = snapshot.requiresSafGrant;
       _whatsappStatuses = snapshot.items;
+
+      if (autoRequestPermissionIfNeeded &&
+          !_hasWhatsAppStatusAccess &&
+          _whatsappStatuses.isEmpty &&
+          !_hasAttemptedAutoWhatsAppPermission) {
+        _hasAttemptedAutoWhatsAppPermission = true;
+        notifyListeners();
+        final granted = await _storage.requestWhatsAppStatusAccess(
+          variant: 'auto',
+        );
+        if (granted) {
+          snapshot = await _storage.getWhatsAppStatuses();
+          _hasWhatsAppStatusAccess = snapshot.hasAccess;
+          _requiresWhatsAppSafGrant = snapshot.requiresSafGrant;
+          _whatsappStatuses = snapshot.items;
+        }
+      }
     } catch (_) {
       _whatsappStatuses = const [];
     } finally {
@@ -578,13 +809,18 @@ class UniversalDownloaderViewModel extends ChangeNotifier {
   }
 
   Future<bool> requestWhatsAppStatusAccess({
-    String variant = 'whatsapp',
+    String variant = 'auto',
   }) async {
+    _hasAttemptedAutoWhatsAppPermission = true;
     final granted = await _storage.requestWhatsAppStatusAccess(
       variant: variant,
     );
     await loadWhatsAppStatuses();
     return granted;
+  }
+
+  Future<String?> getVideoThumbnail(String videoPath) {
+    return _storage.generateVideoThumbnail(videoPath);
   }
 
   Future<SavedUniversalMediaRecord?> saveWhatsAppStatus(

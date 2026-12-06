@@ -3,21 +3,15 @@ package dev.sivaprasadnk.universal_video_downloader_mobile
 import android.Manifest
 import android.app.Activity
 import android.app.DownloadManager
-import android.content.ContentValues
 import android.content.Context
 import android.content.Intent
 import android.content.pm.PackageManager
-import android.media.MediaCodec
-import android.media.MediaExtractor
-import android.media.MediaFormat
-import android.media.MediaMuxer
-import android.media.MediaScannerConnection
 import android.net.Uri
 import android.os.Build
 import android.os.Bundle
 import android.os.Environment
+import android.os.storage.StorageManager
 import android.provider.DocumentsContract
-import android.provider.MediaStore
 import androidx.core.app.ActivityCompat
 import androidx.core.content.ContextCompat
 import io.flutter.embedding.android.FlutterActivity
@@ -26,7 +20,6 @@ import io.flutter.plugin.common.MethodChannel
 import java.io.File
 import java.io.FileInputStream
 import java.io.FileOutputStream
-import java.nio.ByteBuffer
 import java.util.concurrent.Executors
 
 class MainActivity : FlutterActivity() {
@@ -37,14 +30,20 @@ class MainActivity : FlutterActivity() {
     private val prefKeyWhatsAppTreeUris = "whatsapp_status_tree_uris"
     private val reqWhatsAppFolderTree = 4101
     private val reqWhatsAppLegacyStoragePerm = 4102
+    private val reqPostNotificationsPerm = 4103
 
     private var initialSharedText: String? = null
     private var pendingResumedSharedText: String? = null
+    private var initialOpenRecordId: String? = null
+    private var pendingResumedOpenRecordId: String? = null
     private var shareChannel: MethodChannel? = null
+    private var nativeMediaChannel: MethodChannel? = null
     private var pendingWhatsAppGrantResult: MethodChannel.Result? = null
     private val ioExecutor = Executors.newCachedThreadPool()
+    private val thumbExecutor = Executors.newFixedThreadPool(3)
 
     override fun onCreate(savedInstanceState: Bundle?) {
+        initialOpenRecordId = consumeOpenSavedRecordId(intent)
         initialSharedText = consumeIncomingLink(intent)
         super.onCreate(savedInstanceState)
     }
@@ -61,15 +60,55 @@ class MainActivity : FlutterActivity() {
                         initialSharedText = null
                         result.success(pending)
                     }
+                    "getInitialOpenRecordId" -> {
+                        val pendingRec = initialOpenRecordId ?: consumeOpenSavedRecordId(intent)
+                        initialOpenRecordId = null
+                        result.success(pendingRec)
+                    }
                     else -> result.notImplemented()
                 }
             }
         }
 
-        MethodChannel(messenger, nativeMediaChannelName).setMethodCallHandler { call, result ->
+        val mediaChan = MethodChannel(messenger, nativeMediaChannelName)
+        nativeMediaChannel = mediaChan
+
+        DownloadForegroundService.setEventListener { event ->
+            mediaChan.invokeMethod("onBackgroundDownloadEvent", event)
+        }
+
+        mediaChan.setMethodCallHandler { call, result ->
             when (call.method) {
                 "supportsAv1Muxing" -> {
                     result.success(Build.VERSION.SDK_INT >= 34)
+                }
+
+                "startBackgroundDownload" -> {
+                    val payloadJson = call.argument<String>("payloadJson")
+                    if (payloadJson.isNullOrBlank()) {
+                        result.error("INVALID_ARGS", "Missing payloadJson", null)
+                        return@setMethodCallHandler
+                    }
+                    ensurePostNotificationPermissionIfNeeded()
+                    try {
+                        val svcIntent = Intent(this, DownloadForegroundService::class.java).apply {
+                            action = DownloadForegroundService.ACTION_START_DOWNLOAD
+                            putExtra(DownloadForegroundService.EXTRA_PAYLOAD_JSON, payloadJson)
+                        }
+                        ContextCompat.startForegroundService(this, svcIntent)
+                        result.success(true)
+                    } catch (e: Exception) {
+                        result.error("BG_SERVICE_FAILED", e.message ?: "Could not start service", null)
+                    }
+                }
+
+                "cancelBackgroundDownload" -> {
+                    DownloadForegroundService.requestCancelFromApp()
+                    result.success(true)
+                }
+
+                "getActiveBackgroundDownload" -> {
+                    result.success(DownloadForegroundService.currentActiveState)
                 }
 
                 "muxVideoAndAudio" -> {
@@ -85,7 +124,7 @@ class MainActivity : FlutterActivity() {
 
                     ioExecutor.execute {
                         try {
-                            muxVideoAndAudio(videoPath, audioPath, outputPath, container)
+                            NativeMediaProcessor.muxVideoAndAudio(videoPath, audioPath, outputPath, container)
                             runOnUiThread { result.success(true) }
                         } catch (e: Exception) {
                             try {
@@ -123,7 +162,12 @@ class MainActivity : FlutterActivity() {
 
                     ioExecutor.execute {
                         try {
-                            val savedUri = saveFileToDownloads(filePath, fileName, mimeType)
+                            val savedUri = NativeMediaProcessor.saveFileToDownloads(
+                                this,
+                                filePath,
+                                fileName,
+                                mimeType
+                            )
                             runOnUiThread { result.success(savedUri) }
                         } catch (e: Exception) {
                             runOnUiThread {
@@ -152,8 +196,29 @@ class MainActivity : FlutterActivity() {
                 }
 
                 "requestWhatsAppStatusAccess" -> {
-                    val variant = call.argument<String>("variant") ?: "whatsapp"
+                    val variant = call.argument<String>("variant") ?: "auto"
                     requestWhatsAppStatusFolderAccess(variant, result)
+                }
+
+                "generateVideoThumbnail" -> {
+                    val videoPath = call.argument<String>("videoPath")
+                    val tempDirPath = call.argument<String>("tempDirPath") ?: cacheDir.absolutePath
+                    if (videoPath.isNullOrBlank()) {
+                        result.success(null)
+                        return@setMethodCallHandler
+                    }
+                    thumbExecutor.execute {
+                        try {
+                            val thumbDir = File(tempDirPath, "video_thumb_cache")
+                            val thumbPath = NativeMediaProcessor.extractOrGetCachedVideoThumbnail(
+                                videoPath,
+                                thumbDir
+                            )
+                            runOnUiThread { result.success(thumbPath) }
+                        } catch (_: Exception) {
+                            runOnUiThread { result.success(null) }
+                        }
+                    }
                 }
 
                 else -> result.notImplemented()
@@ -205,6 +270,16 @@ class MainActivity : FlutterActivity() {
     override fun onNewIntent(intent: Intent) {
         super.onNewIntent(intent)
         setIntent(intent)
+
+        val openRecId = consumeOpenSavedRecordId(intent)
+        if (!openRecId.isNullOrBlank()) {
+            if (shareChannel != null) {
+                pendingResumedOpenRecordId = openRecId
+            } else {
+                initialOpenRecordId = openRecId
+            }
+        }
+
         val shared = consumeIncomingLink(intent)
         if (!shared.isNullOrBlank()) {
             if (shareChannel != null) {
@@ -217,8 +292,16 @@ class MainActivity : FlutterActivity() {
 
     override fun onResume() {
         super.onResume()
-        val pending = pendingResumedSharedText
         val channel = shareChannel
+        val pendingOpen = pendingResumedOpenRecordId
+        if (!pendingOpen.isNullOrBlank() && channel != null) {
+            pendingResumedOpenRecordId = null
+            window?.decorView?.post {
+                channel.invokeMethod("onOpenSavedRecord", pendingOpen)
+            }
+        }
+
+        val pending = pendingResumedSharedText
         if (!pending.isNullOrBlank() && channel != null) {
             pendingResumedSharedText = null
             // Post onto decorView so the window & network stack are fully foregrounded before Dart extracts.
@@ -229,8 +312,38 @@ class MainActivity : FlutterActivity() {
     }
 
     override fun onDestroy() {
+        DownloadForegroundService.setEventListener(null)
+        nativeMediaChannel = null
         ioExecutor.shutdown()
+        thumbExecutor.shutdown()
         super.onDestroy()
+    }
+
+    private fun ensurePostNotificationPermissionIfNeeded() {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+            val granted = ContextCompat.checkSelfPermission(
+                this,
+                Manifest.permission.POST_NOTIFICATIONS
+            ) == PackageManager.PERMISSION_GRANTED
+            if (!granted) {
+                ActivityCompat.requestPermissions(
+                    this,
+                    arrayOf(Manifest.permission.POST_NOTIFICATIONS),
+                    reqPostNotificationsPerm
+                )
+            }
+        }
+    }
+
+    private fun consumeOpenSavedRecordId(intent: Intent?): String? {
+        if (intent == null) return null
+        if (intent.action != DownloadForegroundService.ACTION_OPEN_SAVED_RECORD) return null
+        val recId = intent.getStringExtra(DownloadForegroundService.EXTRA_SAVED_RECORD_ID)
+            ?.trim()
+            ?.ifBlank { null }
+        intent.action = Intent.ACTION_MAIN
+        intent.removeExtra(DownloadForegroundService.EXTRA_SAVED_RECORD_ID)
+        return recId
     }
 
     private fun consumeIncomingLink(intent: Intent?): String? {
@@ -266,227 +379,6 @@ class MainActivity : FlutterActivity() {
         return extracted
     }
 
-    private fun muxVideoAndAudio(
-        videoPath: String,
-        audioPath: String,
-        outputPath: String,
-        container: String,
-    ) {
-        val outFile = File(outputPath)
-        outFile.parentFile?.mkdirs()
-        if (outFile.exists()) {
-            outFile.delete()
-        }
-
-        val videoExtractor = MediaExtractor()
-        val audioExtractor = MediaExtractor()
-        var muxer: MediaMuxer? = null
-        var muxerStarted = false
-
-        try {
-            videoExtractor.setDataSource(videoPath)
-            audioExtractor.setDataSource(audioPath)
-
-            var videoFormat: MediaFormat? = null
-            for (i in 0 until videoExtractor.trackCount) {
-                val fmt = videoExtractor.getTrackFormat(i)
-                val mime = fmt.getString(MediaFormat.KEY_MIME) ?: ""
-                if (mime.startsWith("video/")) {
-                    videoExtractor.selectTrack(i)
-                    videoFormat = fmt
-                    break
-                }
-            }
-
-            var audioFormat: MediaFormat? = null
-            for (i in 0 until audioExtractor.trackCount) {
-                val fmt = audioExtractor.getTrackFormat(i)
-                val mime = fmt.getString(MediaFormat.KEY_MIME) ?: ""
-                if (mime.startsWith("audio/")) {
-                    audioExtractor.selectTrack(i)
-                    audioFormat = fmt
-                    break
-                }
-            }
-
-            if (videoFormat == null || audioFormat == null) {
-                throw IllegalStateException("Could not find valid video/audio tracks to mux.")
-            }
-
-            val outputFormat = if (container.lowercase().contains("webm")) {
-                MediaMuxer.OutputFormat.MUXER_OUTPUT_WEBM
-            } else {
-                MediaMuxer.OutputFormat.MUXER_OUTPUT_MPEG_4
-            }
-
-            muxer = MediaMuxer(outputPath, outputFormat)
-            val videoTrackIdx = muxer.addTrack(videoFormat)
-            val audioTrackIdx = muxer.addTrack(audioFormat)
-            muxer.start()
-            muxerStarted = true
-
-            var maxInputSize = 4 * 1024 * 1024
-            if (videoFormat.containsKey(MediaFormat.KEY_MAX_INPUT_SIZE)) {
-                val reported = videoFormat.getInteger(MediaFormat.KEY_MAX_INPUT_SIZE)
-                if (reported > maxInputSize) {
-                    maxInputSize = reported
-                }
-            }
-
-            val buffer = ByteBuffer.allocateDirect(maxInputSize)
-            val bufferInfo = MediaCodec.BufferInfo()
-
-            var videoDurationUs = Long.MAX_VALUE
-            if (videoFormat.containsKey(MediaFormat.KEY_DURATION)) {
-                val dur = videoFormat.getLong(MediaFormat.KEY_DURATION)
-                if (dur > 0L) videoDurationUs = dur
-            }
-            var maxObservedVideoPtsUs = 0L
-
-            while (true) {
-                buffer.clear()
-                val sampleSize = videoExtractor.readSampleData(buffer, 0)
-                if (sampleSize < 0) break
-                val pts = videoExtractor.sampleTime
-                if (pts < 0) break
-                if (pts > maxObservedVideoPtsUs) {
-                    maxObservedVideoPtsUs = pts
-                }
-                bufferInfo.offset = 0
-                bufferInfo.size = sampleSize
-                bufferInfo.presentationTimeUs = pts
-                bufferInfo.flags = if ((videoExtractor.sampleFlags and MediaExtractor.SAMPLE_FLAG_SYNC) != 0) {
-                    MediaCodec.BUFFER_FLAG_KEY_FRAME
-                } else {
-                    0
-                }
-                muxer.writeSampleData(videoTrackIdx, buffer, bufferInfo)
-                videoExtractor.advance()
-            }
-
-            val audioCutoffUs = when {
-                videoDurationUs != Long.MAX_VALUE -> videoDurationUs + 500_000L
-                maxObservedVideoPtsUs > 0L -> maxObservedVideoPtsUs + 500_000L
-                else -> Long.MAX_VALUE
-            }
-
-            var lastAudioPtsUs = -1L
-            while (true) {
-                buffer.clear()
-                val sampleSize = audioExtractor.readSampleData(buffer, 0)
-                if (sampleSize < 0) break
-                val pts = audioExtractor.sampleTime
-                if (pts < 0 || pts > audioCutoffUs) break
-                if (pts <= lastAudioPtsUs) {
-                    audioExtractor.advance()
-                    continue
-                }
-                lastAudioPtsUs = pts
-                bufferInfo.offset = 0
-                bufferInfo.size = sampleSize
-                bufferInfo.presentationTimeUs = pts
-                bufferInfo.flags = if ((audioExtractor.sampleFlags and MediaExtractor.SAMPLE_FLAG_SYNC) != 0) {
-                    MediaCodec.BUFFER_FLAG_KEY_FRAME
-                } else {
-                    0
-                }
-                muxer.writeSampleData(audioTrackIdx, buffer, bufferInfo)
-                audioExtractor.advance()
-            }
-
-            muxer.stop()
-            muxerStarted = false
-        } finally {
-            try {
-                videoExtractor.release()
-            } catch (_: Exception) {
-            }
-            try {
-                audioExtractor.release()
-            } catch (_: Exception) {
-            }
-            try {
-                if (muxerStarted) {
-                    muxer?.stop()
-                }
-            } catch (_: Exception) {
-            }
-            try {
-                muxer?.release()
-            } catch (_: Exception) {
-            }
-        }
-    }
-
-    private fun saveFileToDownloads(
-        filePath: String,
-        fileName: String,
-        mimeType: String,
-    ): String {
-        val srcFile = File(filePath)
-        if (!srcFile.exists()) {
-            throw IllegalStateException("Source file does not exist: $filePath")
-        }
-
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
-            val resolver = applicationContext.contentResolver
-            val contentValues = ContentValues().apply {
-                put(MediaStore.MediaColumns.DISPLAY_NAME, fileName)
-                put(MediaStore.MediaColumns.MIME_TYPE, mimeType)
-                put(
-                    MediaStore.MediaColumns.RELATIVE_PATH,
-                    "${Environment.DIRECTORY_DOWNLOADS}/SP Video Downloader"
-                )
-                put(MediaStore.MediaColumns.IS_PENDING, 1)
-            }
-
-            val uri = resolver.insert(MediaStore.Downloads.EXTERNAL_CONTENT_URI, contentValues)
-                ?: throw IllegalStateException("MediaStore.Downloads returned null URI")
-
-            try {
-                resolver.openOutputStream(uri)?.use { outStream ->
-                    FileInputStream(srcFile).use { inStream ->
-                        inStream.copyTo(outStream, bufferSize = 256 * 1024)
-                    }
-                } ?: throw IllegalStateException("Could not open MediaStore output stream")
-
-                val doneValues = ContentValues().apply {
-                    put(MediaStore.MediaColumns.IS_PENDING, 0)
-                }
-                resolver.update(uri, doneValues, null, null)
-                return uri.toString()
-            } catch (e: Exception) {
-                try {
-                    resolver.delete(uri, null, null)
-                } catch (_: Exception) {
-                }
-                throw e
-            }
-        } else {
-            @Suppress("DEPRECATION")
-            val downloadsRoot = Environment.getExternalStoragePublicDirectory(
-                Environment.DIRECTORY_DOWNLOADS
-            )
-            val targetDir = File(downloadsRoot, "SP Video Downloader")
-            if (!targetDir.exists()) {
-                targetDir.mkdirs()
-            }
-            val destFile = File(targetDir, fileName)
-            FileInputStream(srcFile).use { inStream ->
-                FileOutputStream(destFile).use { outStream ->
-                    inStream.copyTo(outStream, bufferSize = 256 * 1024)
-                }
-            }
-            MediaScannerConnection.scanFile(
-                applicationContext,
-                arrayOf(destFile.absolutePath),
-                arrayOf(mimeType),
-                null
-            )
-            return destFile.absolutePath
-        }
-    }
-
     private fun getPersistedWhatsAppTreeUris(): MutableSet<String> {
         val prefs = getSharedPreferences(prefsName, Context.MODE_PRIVATE)
         val stored = prefs.getStringSet(prefKeyWhatsAppTreeUris, emptySet()) ?: emptySet()
@@ -505,6 +397,57 @@ class MainActivity : FlutterActivity() {
             this,
             Manifest.permission.READ_EXTERNAL_STORAGE
         ) == PackageManager.PERMISSION_GRANTED
+    }
+
+    private fun isPackageInstalled(packageName: String): Boolean {
+        return try {
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+                packageManager.getPackageInfo(
+                    packageName,
+                    PackageManager.PackageInfoFlags.of(0)
+                )
+            } else {
+                @Suppress("DEPRECATION")
+                packageManager.getPackageInfo(packageName, 0)
+            }
+            true
+        } catch (_: Exception) {
+            false
+        }
+    }
+
+    private fun buildWhatsAppTreePickerIntent(targetRelPath: String): Intent {
+        val storageManager = getSystemService(Context.STORAGE_SERVICE) as? StorageManager
+        val intent = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q && storageManager != null) {
+            storageManager.primaryStorageVolume.createOpenDocumentTreeIntent()
+        } else {
+            Intent(Intent.ACTION_OPEN_DOCUMENT_TREE)
+        }
+        intent.addFlags(
+            Intent.FLAG_GRANT_READ_URI_PERMISSION or
+                Intent.FLAG_GRANT_PERSISTABLE_URI_PERMISSION or
+                Intent.FLAG_GRANT_PREFIX_URI_PERMISSION
+        )
+
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+            val encodedRel = Uri.encode(targetRelPath)
+            val baseInitial: Uri? = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+                intent.getParcelableExtra(DocumentsContract.EXTRA_INITIAL_URI, Uri::class.java)
+            } else {
+                @Suppress("DEPRECATION")
+                intent.getParcelableExtra(DocumentsContract.EXTRA_INITIAL_URI)
+            }
+            val initialUri = if (baseInitial != null && baseInitial.toString().contains("/root/")) {
+                Uri.parse("${baseInitial.toString().replace("/root/", "/document/")}%3A$encodedRel")
+            } else {
+                DocumentsContract.buildDocumentUri(
+                    "com.android.externalstorage.documents",
+                    "primary:$targetRelPath"
+                )
+            }
+            intent.putExtra(DocumentsContract.EXTRA_INITIAL_URI, initialUri)
+        }
+        return intent
     }
 
     private fun requestWhatsAppStatusFolderAccess(
@@ -526,33 +469,24 @@ class MainActivity : FlutterActivity() {
             return
         }
 
-        val docPaths = when (variant.lowercase()) {
-            "business", "w4b" -> listOf(
-                "primary:Android/media/com.whatsapp.w4b/WhatsApp Business/Media/.Statuses",
-                "primary:Android/media/com.whatsapp.w4b/WhatsApp Business/Media",
-                "primary:Android/media/com.whatsapp.w4b"
-            )
-            else -> listOf(
-                "primary:Android/media/com.whatsapp/WhatsApp/Media/.Statuses",
-                "primary:Android/media/com.whatsapp/WhatsApp/Media",
-                "primary:Android/media/com.whatsapp"
-            )
-        }
+        val hasRegularWa = isPackageInstalled("com.whatsapp")
+        val hasBusinessWa = isPackageInstalled("com.whatsapp.w4b")
 
-        val initialUri = DocumentsContract.buildDocumentUri(
-            "com.android.externalstorage.documents",
-            docPaths.first()
-        )
-        val treeIntent = Intent(Intent.ACTION_OPEN_DOCUMENT_TREE).apply {
-            addFlags(
-                Intent.FLAG_GRANT_READ_URI_PERMISSION or
-                    Intent.FLAG_GRANT_PERSISTABLE_URI_PERMISSION or
-                    Intent.FLAG_GRANT_PREFIX_URI_PERMISSION
-            )
-            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
-                putExtra(DocumentsContract.EXTRA_INITIAL_URI, initialUri)
+        // Target non-hidden parent directories so DocumentsUI opens right inside
+        // without failing on hidden dot-folders (.Statuses) or requiring manual folder taps.
+        val targetRelPath = when (variant.lowercase()) {
+            "all" -> "Android/media"
+            "business", "w4b" -> "Android/media/com.whatsapp.w4b/WhatsApp Business/Media"
+            "whatsapp" -> "Android/media/com.whatsapp/WhatsApp/Media"
+            else -> when {
+                hasRegularWa && hasBusinessWa -> "Android/media"
+                hasBusinessWa && !hasRegularWa -> "Android/media/com.whatsapp.w4b/WhatsApp Business/Media"
+                hasRegularWa -> "Android/media/com.whatsapp/WhatsApp/Media"
+                else -> "Android/media"
             }
         }
+
+        val treeIntent = buildWhatsAppTreePickerIntent(targetRelPath)
 
         try {
             pendingWhatsAppGrantResult?.success(false)
@@ -593,65 +527,77 @@ class MainActivity : FlutterActivity() {
     }
 
     private fun sanitizeCacheId(raw: String): String {
-        return raw.replace(Regex("[^A-Za-z0-9._-]+"), "_").take(80)
+        return NativeMediaProcessor.sanitizeCacheId(raw)
     }
 
     private fun inspectAndListWhatsAppStatuses(tempDirPath: String): Map<String, Any> {
         val statusCacheDir = File(tempDirPath, "whatsapp_status_cache").apply {
             if (!exists()) mkdirs()
         }
+        val thumbCacheDir = File(tempDirPath, "video_thumb_cache").apply {
+            if (!exists()) mkdirs()
+        }
 
-        val itemsByKey = LinkedHashMap<String, Map<String, Any>>()
+        val itemsByKey = LinkedHashMap<String, MutableMap<String, Any>>()
         var hasDirectOrSafAccess = false
 
-        // 1. Check direct filesystem paths (works on Android <= 10 or when directly readable)
+        // 1. Check direct filesystem paths across primary & dual-app storage roots
         @Suppress("DEPRECATION")
-        val extRoot = Environment.getExternalStorageDirectory()
-        val candidateDirs = listOf(
-            Pair("WhatsApp", File(extRoot, "Android/media/com.whatsapp/WhatsApp/Media/.Statuses")),
-            Pair("WhatsApp", File(extRoot, "WhatsApp/Media/.Statuses")),
-            Pair(
-                "WhatsApp Business",
-                File(extRoot, "Android/media/com.whatsapp.w4b/WhatsApp Business/Media/.Statuses")
-            ),
-            Pair("WhatsApp Business", File(extRoot, "WhatsApp Business/Media/.Statuses"))
+        val primaryExtRoot = Environment.getExternalStorageDirectory()
+        val storageRoots = LinkedHashSet<File>().apply {
+            add(primaryExtRoot)
+            add(File("/storage/emulated/0"))
+            add(File("/storage/emulated/999")) // Dual Apps / Clone space on Xiaomi/OnePlus/Samsung
+        }
+
+        val relativeCandidates = listOf(
+            "WhatsApp" to "Android/media/com.whatsapp/WhatsApp/Media/.Statuses",
+            "WhatsApp" to "Android/media/com.whatsapp/WhatsApp/Media/Statuses",
+            "WhatsApp" to "WhatsApp/Media/.Statuses",
+            "WhatsApp Business" to "Android/media/com.whatsapp.w4b/WhatsApp Business/Media/.Statuses",
+            "WhatsApp Business" to "Android/media/com.whatsapp.w4b/WhatsApp Business/Media/Statuses",
+            "WhatsApp Business" to "WhatsApp Business/Media/.Statuses"
         )
 
-        for ((sourceApp, dir) in candidateDirs) {
-            try {
-                if (dir.exists() && dir.canRead()) {
-                    val files = dir.listFiles()
-                    if (files != null) {
-                        hasDirectOrSafAccess = true
-                        for (f in files) {
-                            if (!f.isFile || f.length() <= 0L) continue
-                            val name = f.name ?: continue
-                            if (!isSupportedStatusExtension(name)) continue
-                            val ext = containerFromFileName(name)
-                            val modMs = f.lastModified()
-                            val size = f.length()
-                            val key = "${name}_$size"
-                            val safeLocalPath = ensureAsciiStatusCacheFile(
-                                sourceFile = f,
-                                cacheDir = statusCacheDir,
-                                name = name,
-                                sizeBytes = size,
-                                lastModifiedMs = modMs
-                            )
-                            itemsByKey[key] = mapOf(
-                                "id" to sanitizeCacheId("wa_${sourceApp}_${name}_$modMs"),
-                                "fileName" to name,
-                                "filePath" to safeLocalPath,
-                                "container" to ext,
-                                "isVideo" to isVideoExtension(ext),
-                                "sizeBytes" to size,
-                                "modifiedAtMs" to modMs,
-                                "sourceApp" to sourceApp
-                            )
+        for (root in storageRoots) {
+            for ((sourceApp, relPath) in relativeCandidates) {
+                try {
+                    val dir = File(root, relPath)
+                    if (dir.exists() && dir.canRead()) {
+                        val files = dir.listFiles()
+                        if (files != null) {
+                            hasDirectOrSafAccess = true
+                            for (f in files) {
+                                if (!f.isFile || f.length() <= 0L) continue
+                                val name = f.name ?: continue
+                                if (!isSupportedStatusExtension(name)) continue
+                                val ext = containerFromFileName(name)
+                                val modMs = f.lastModified()
+                                val size = f.length()
+                                val key = "${name}_$size"
+                                if (itemsByKey.containsKey(key)) continue
+                                val safeLocalPath = ensureAsciiStatusCacheFile(
+                                    sourceFile = f,
+                                    cacheDir = statusCacheDir,
+                                    name = name,
+                                    sizeBytes = size,
+                                    lastModifiedMs = modMs
+                                )
+                                itemsByKey[key] = mutableMapOf(
+                                    "id" to sanitizeCacheId("wa_${sourceApp}_${name}_$modMs"),
+                                    "fileName" to name,
+                                    "filePath" to safeLocalPath,
+                                    "container" to ext,
+                                    "isVideo" to isVideoExtension(ext),
+                                    "sizeBytes" to size,
+                                    "modifiedAtMs" to modMs,
+                                    "sourceApp" to sourceApp
+                                )
+                            }
                         }
                     }
+                } catch (_: Exception) {
                 }
-            } catch (_: Exception) {
             }
         }
 
@@ -679,7 +625,7 @@ class MainActivity : FlutterActivity() {
                 for (item in collected.items) {
                     val key = "${item["fileName"]}_${item["sizeBytes"]}"
                     if (!itemsByKey.containsKey(key)) {
-                        itemsByKey[key] = item
+                        itemsByKey[key] = item.toMutableMap()
                     }
                 }
             } catch (_: Exception) {
@@ -692,6 +638,26 @@ class MainActivity : FlutterActivity() {
 
         val sortedItems = itemsByKey.values.sortedByDescending {
             (it["modifiedAtMs"] as? Long) ?: 0L
+        }
+
+        // Populate cached thumbnails immediately & warm up the first batch of uncached videos
+        var inlineGeneratedCount = 0
+        for (item in sortedItems) {
+            val isVid = (item["isVideo"] as? Boolean) ?: false
+            if (!isVid) continue
+            val localPath = item["filePath"] as? String ?: continue
+            val localFile = File(localPath)
+            if (!localFile.exists()) continue
+            val existingThumb = NativeMediaProcessor.videoThumbCacheFileFor(localFile, thumbCacheDir)
+            if (existingThumb.exists() && existingThumb.length() > 128L) {
+                item["thumbnailPath"] = existingThumb.absolutePath
+            } else if (inlineGeneratedCount < 10) {
+                val generated = NativeMediaProcessor.extractOrGetCachedVideoThumbnail(localPath, thumbCacheDir)
+                if (!generated.isNullOrBlank()) {
+                    item["thumbnailPath"] = generated
+                    inlineGeneratedCount++
+                }
+            }
         }
 
         return mapOf(
@@ -730,25 +696,29 @@ class MainActivity : FlutterActivity() {
         val items: List<Map<String, Any>>,
     )
 
+    private fun isDescendantOrSameDocId(parentDocId: String, childDocId: String): Boolean {
+        if (parentDocId.endsWith(":")) {
+            return childDocId.startsWith(parentDocId, ignoreCase = true)
+        }
+        return childDocId.equals(parentDocId, ignoreCase = true) ||
+            childDocId.startsWith("$parentDocId/", ignoreCase = true)
+    }
+
     private fun collectStatusesFromSafTree(
         treeUri: Uri,
         cacheDir: File,
     ): SafStatusScanResult {
-        val rootDocId = DocumentsContract.getTreeDocumentId(treeUri)
-        val sourceApp = if (rootDocId.contains("w4b", ignoreCase = true) ||
+        val rawRootDocId = DocumentsContract.getTreeDocumentId(treeUri)
+        val rootDocId = if (rawRootDocId.endsWith(":")) rawRootDocId else rawRootDocId.trimEnd('/')
+        val volume = rootDocId.substringBefore(':', "primary")
+
+        val defaultSourceApp = if (rootDocId.contains("w4b", ignoreCase = true) ||
             rootDocId.contains("Business", ignoreCase = true)
         ) {
             "WhatsApp Business"
         } else {
             "WhatsApp"
         }
-
-        val targetDirs = ArrayDeque<String>()
-        val visitedDirs = HashSet<String>()
-        targetDirs.add(rootDocId)
-
-        val foundItems = mutableListOf<Map<String, Any>>()
-        var anyQuerySucceeded = false
 
         val projection = arrayOf(
             DocumentsContract.Document.COLUMN_DOCUMENT_ID,
@@ -758,86 +728,191 @@ class MainActivity : FlutterActivity() {
             DocumentsContract.Document.COLUMN_LAST_MODIFIED
         )
 
-        while (targetDirs.isNotEmpty() && visitedDirs.size < 16) {
-            val currentDocId = targetDirs.removeFirst()
-            if (!visitedDirs.add(currentDocId)) continue
+        val foundByKey = LinkedHashMap<String, Map<String, Any>>()
 
-            val childrenUri = DocumentsContract.buildChildDocumentsUriUsingTree(
-                treeUri,
-                currentDocId
+        fun materializeStatusDoc(
+            docId: String,
+            displayName: String,
+            sizeBytes: Long,
+            modMs: Long,
+            sourceApp: String,
+        ) {
+            if (!isSupportedStatusExtension(displayName) || sizeBytes <= 0L) return
+            val key = "${displayName}_$sizeBytes"
+            if (foundByKey.containsKey(key)) return
+
+            val docUri = DocumentsContract.buildDocumentUriUsingTree(treeUri, docId)
+            val safeName = sanitizeCacheId(displayName)
+            val cachedFile = File(cacheDir, "${modMs}_$safeName")
+            if (!cachedFile.exists() || cachedFile.length() != sizeBytes) {
+                try {
+                    contentResolver.openInputStream(docUri)?.use { input ->
+                        FileOutputStream(cachedFile).use { output ->
+                            input.copyTo(output, bufferSize = 128 * 1024)
+                        }
+                    }
+                } catch (_: Exception) {
+                    return
+                }
+            }
+            if (!cachedFile.exists() || cachedFile.length() <= 0L) return
+            val ext = containerFromFileName(displayName)
+            foundByKey[key] = mapOf(
+                "id" to sanitizeCacheId("wa_${sourceApp}_${displayName}_$modMs"),
+                "fileName" to displayName,
+                "filePath" to cachedFile.absolutePath,
+                "container" to ext,
+                "isVideo" to isVideoExtension(ext),
+                "sizeBytes" to cachedFile.length(),
+                "modifiedAtMs" to modMs,
+                "sourceApp" to sourceApp
             )
+        }
 
-            contentResolver.query(childrenUri, projection, null, null, null)?.use { cursor ->
-                anyQuerySucceeded = true
-                val idCol = cursor.getColumnIndex(DocumentsContract.Document.COLUMN_DOCUMENT_ID)
-                val nameCol = cursor.getColumnIndex(DocumentsContract.Document.COLUMN_DISPLAY_NAME)
-                val mimeCol = cursor.getColumnIndex(DocumentsContract.Document.COLUMN_MIME_TYPE)
-                val sizeCol = cursor.getColumnIndex(DocumentsContract.Document.COLUMN_SIZE)
-                val modCol = cursor.getColumnIndex(DocumentsContract.Document.COLUMN_LAST_MODIFIED)
+        // Direct O(1) lookup of hidden .Statuses directories under ANY granted parent tree
+        // (e.g., Android/media, com.whatsapp, WhatsApp, Media, or .Statuses itself).
+        // Because FileSystemProvider omits dot-prefixed folders when listing parent directories,
+        // querying the exact .Statuses child document ID directly bypasses hidden-folder filtering.
+        val knownStatusDocTargets = LinkedHashSet<Pair<String, String>>().apply {
+            add("WhatsApp" to "$volume:Android/media/com.whatsapp/WhatsApp/Media/.Statuses")
+            add("WhatsApp" to "$volume:Android/media/com.whatsapp/WhatsApp/Media/Statuses")
+            add("WhatsApp" to "$volume:WhatsApp/Media/.Statuses")
+            add("WhatsApp Business" to "$volume:Android/media/com.whatsapp.w4b/WhatsApp Business/Media/.Statuses")
+            add("WhatsApp Business" to "$volume:Android/media/com.whatsapp.w4b/WhatsApp Business/Media/Statuses")
+            add("WhatsApp Business" to "$volume:WhatsApp Business/Media/.Statuses")
+            if (rootDocId.endsWith("/.Statuses", ignoreCase = true) ||
+                rootDocId.endsWith("/Statuses", ignoreCase = true)
+            ) {
+                add(defaultSourceApp to rootDocId)
+            } else if (rootDocId.endsWith("/Media", ignoreCase = true)) {
+                add(defaultSourceApp to "$rootDocId/.Statuses")
+                add(defaultSourceApp to "$rootDocId/Statuses")
+            }
+        }
 
-                while (cursor.moveToNext()) {
-                    val docId = if (idCol >= 0) cursor.getString(idCol) else null
-                    val displayName = if (nameCol >= 0) cursor.getString(nameCol) else null
-                    val mimeType = if (mimeCol >= 0) cursor.getString(mimeCol) else null
-                    val sizeBytes = if (sizeCol >= 0 && !cursor.isNull(sizeCol)) cursor.getLong(sizeCol) else 0L
-                    val modMs = if (modCol >= 0 && !cursor.isNull(modCol)) cursor.getLong(modCol) else System.currentTimeMillis()
+        val matchingTargets = knownStatusDocTargets.filter { (_, targetDocId) ->
+            isDescendantOrSameDocId(rootDocId, targetDocId)
+        }
 
-                    if (docId.isNullOrBlank() || displayName.isNullOrBlank()) continue
+        var directStatusDirQueried = false
+        for ((targetSourceApp, statusDirDocId) in matchingTargets) {
+            try {
+                val statusChildrenUri = DocumentsContract.buildChildDocumentsUriUsingTree(
+                    treeUri,
+                    statusDirDocId
+                )
+                contentResolver.query(statusChildrenUri, projection, null, null, null)?.use { cursor ->
+                    directStatusDirQueried = true
+                    val idCol = cursor.getColumnIndex(DocumentsContract.Document.COLUMN_DOCUMENT_ID)
+                    val nameCol = cursor.getColumnIndex(DocumentsContract.Document.COLUMN_DISPLAY_NAME)
+                    val mimeCol = cursor.getColumnIndex(DocumentsContract.Document.COLUMN_MIME_TYPE)
+                    val sizeCol = cursor.getColumnIndex(DocumentsContract.Document.COLUMN_SIZE)
+                    val modCol = cursor.getColumnIndex(DocumentsContract.Document.COLUMN_LAST_MODIFIED)
 
-                    if (mimeType == DocumentsContract.Document.MIME_TYPE_DIR) {
-                        val lowerName = displayName.lowercase()
-                        if (lowerName == ".statuses" ||
-                            lowerName == "media" ||
-                            lowerName == "whatsapp" ||
-                            lowerName == "whatsapp business"
-                        ) {
-                            targetDirs.add(docId)
-                        }
-                        continue
+                    while (cursor.moveToNext()) {
+                        val docId = if (idCol >= 0) cursor.getString(idCol) else null
+                        val displayName = if (nameCol >= 0) cursor.getString(nameCol) else null
+                        val mimeType = if (mimeCol >= 0) cursor.getString(mimeCol) else null
+                        val sizeBytes = if (sizeCol >= 0 && !cursor.isNull(sizeCol)) cursor.getLong(sizeCol) else 0L
+                        val modMs = if (modCol >= 0 && !cursor.isNull(modCol)) cursor.getLong(modCol) else System.currentTimeMillis()
+                        if (docId.isNullOrBlank() || displayName.isNullOrBlank()) continue
+                        if (mimeType == DocumentsContract.Document.MIME_TYPE_DIR) continue
+                        materializeStatusDoc(docId, displayName, sizeBytes, modMs, targetSourceApp)
                     }
+                }
+            } catch (_: Exception) {
+            }
+        }
 
-                    val isInsideStatuses = currentDocId.contains(".Statuses", ignoreCase = true) ||
-                        rootDocId.contains(".Statuses", ignoreCase = true) ||
-                        docId.contains(".Statuses", ignoreCase = true)
-                    if (!isInsideStatuses) continue
-                    if (!isSupportedStatusExtension(displayName) || sizeBytes <= 0L) continue
+        // Verify whether the tree root itself is still readable & relevant to WhatsApp
+        var rootTreeReadable = directStatusDirQueried
+        if (!rootTreeReadable && matchingTargets.isNotEmpty()) {
+            try {
+                val rootChildrenUri = DocumentsContract.buildChildDocumentsUriUsingTree(
+                    treeUri,
+                    rawRootDocId
+                )
+                contentResolver.query(rootChildrenUri, arrayOf(DocumentsContract.Document.COLUMN_DOCUMENT_ID), null, null, null)?.use {
+                    rootTreeReadable = true
+                }
+            } catch (_: Exception) {
+            }
+        }
 
-                    val docUri = DocumentsContract.buildDocumentUriUsingTree(treeUri, docId)
-                    val safeName = sanitizeCacheId(displayName)
-                    val cachedFile = File(cacheDir, "${modMs}_$safeName")
-                    if (!cachedFile.exists() || cachedFile.length() != sizeBytes) {
-                        try {
-                            contentResolver.openInputStream(docUri)?.use { input ->
-                                FileOutputStream(cachedFile).use { output ->
-                                    input.copyTo(output, bufferSize = 128 * 1024)
-                                }
-                            }
-                        } catch (_: Exception) {
-                            continue
-                        }
-                    }
+        // Fallback BFS traversal if custom subfolder layout exists
+        if (foundByKey.isEmpty() && (matchingTargets.isNotEmpty() || rootDocId.contains("whatsapp", ignoreCase = true))) {
+            val targetDirs = ArrayDeque<String>()
+            val visitedDirs = HashSet<String>()
+            targetDirs.add(rawRootDocId)
 
-                    if (!cachedFile.exists() || cachedFile.length() <= 0L) continue
-                    val ext = containerFromFileName(displayName)
-                    foundItems.add(
-                        mapOf(
-                            "id" to sanitizeCacheId("wa_${sourceApp}_${displayName}_$modMs"),
-                            "fileName" to displayName,
-                            "filePath" to cachedFile.absolutePath,
-                            "container" to ext,
-                            "isVideo" to isVideoExtension(ext),
-                            "sizeBytes" to cachedFile.length(),
-                            "modifiedAtMs" to modMs,
-                            "sourceApp" to sourceApp
-                        )
+            while (targetDirs.isNotEmpty() && visitedDirs.size < 64) {
+                val currentDocId = targetDirs.removeFirst()
+                if (!visitedDirs.add(currentDocId)) continue
+
+                try {
+                    val childrenUri = DocumentsContract.buildChildDocumentsUriUsingTree(
+                        treeUri,
+                        currentDocId
                     )
+                    contentResolver.query(childrenUri, projection, null, null, null)?.use { cursor ->
+                        rootTreeReadable = true
+                        val idCol = cursor.getColumnIndex(DocumentsContract.Document.COLUMN_DOCUMENT_ID)
+                        val nameCol = cursor.getColumnIndex(DocumentsContract.Document.COLUMN_DISPLAY_NAME)
+                        val mimeCol = cursor.getColumnIndex(DocumentsContract.Document.COLUMN_MIME_TYPE)
+                        val sizeCol = cursor.getColumnIndex(DocumentsContract.Document.COLUMN_SIZE)
+                        val modCol = cursor.getColumnIndex(DocumentsContract.Document.COLUMN_LAST_MODIFIED)
+
+                        while (cursor.moveToNext()) {
+                            val docId = if (idCol >= 0) cursor.getString(idCol) else null
+                            val displayName = if (nameCol >= 0) cursor.getString(nameCol) else null
+                            val mimeType = if (mimeCol >= 0) cursor.getString(mimeCol) else null
+                            val sizeBytes = if (sizeCol >= 0 && !cursor.isNull(sizeCol)) cursor.getLong(sizeCol) else 0L
+                            val modMs = if (modCol >= 0 && !cursor.isNull(modCol)) cursor.getLong(modCol) else System.currentTimeMillis()
+
+                            if (docId.isNullOrBlank() || displayName.isNullOrBlank()) continue
+
+                            if (mimeType == DocumentsContract.Document.MIME_TYPE_DIR) {
+                                val lowerName = displayName.lowercase()
+                                if (lowerName == ".statuses" ||
+                                    lowerName == "statuses" ||
+                                    lowerName == "media" ||
+                                    lowerName == "whatsapp" ||
+                                    lowerName == "whatsapp business" ||
+                                    lowerName == "com.whatsapp" ||
+                                    lowerName == "com.whatsapp.w4b" ||
+                                    lowerName == "android"
+                                ) {
+                                    targetDirs.add(docId)
+                                }
+                                continue
+                            }
+
+                            val isInsideStatuses = currentDocId.contains("Statuses", ignoreCase = true) ||
+                                rootDocId.contains("Statuses", ignoreCase = true) ||
+                                docId.contains("Statuses", ignoreCase = true)
+                            if (!isInsideStatuses) continue
+                            val itemSource = if (docId.contains("w4b", ignoreCase = true) ||
+                                docId.contains("Business", ignoreCase = true)
+                            ) {
+                                "WhatsApp Business"
+                            } else {
+                                defaultSourceApp
+                            }
+                            materializeStatusDoc(docId, displayName, sizeBytes, modMs, itemSource)
+                        }
+                    }
+                } catch (_: Exception) {
                 }
             }
         }
 
+        val coversWhatsApp = matchingTargets.isNotEmpty() ||
+            rootDocId.contains("whatsapp", ignoreCase = true) ||
+            rootDocId.contains("Statuses", ignoreCase = true)
+
         return SafStatusScanResult(
-            hasValidAccess = anyQuerySucceeded,
-            items = foundItems
+            hasValidAccess = coversWhatsApp && (rootTreeReadable || foundByKey.isNotEmpty()),
+            items = foundByKey.values.toList()
         )
     }
 }

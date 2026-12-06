@@ -1,10 +1,9 @@
-import 'dart:io';
-
 import 'package:flutter/material.dart';
 import 'package:universal_video_downloader_mobile/domain/models/universal_media_models.dart';
 import 'package:universal_video_downloader_mobile/ui/core/studio_theme.dart';
 import 'package:universal_video_downloader_mobile/ui/view_models/universal_downloader_view_model.dart';
 import 'package:universal_video_downloader_mobile/ui/views/media_preview_dialog.dart';
+import 'package:universal_video_downloader_mobile/ui/views/widgets/local_media_thumbnail.dart';
 
 enum _WhatsAppStatusFilter {
   all('All Statuses'),
@@ -27,17 +26,34 @@ class WhatsAppStatusScreen extends StatefulWidget {
   State<WhatsAppStatusScreen> createState() => _WhatsAppStatusScreenState();
 }
 
-class _WhatsAppStatusScreenState extends State<WhatsAppStatusScreen> {
+class _WhatsAppStatusScreenState extends State<WhatsAppStatusScreen>
+    with WidgetsBindingObserver {
   _WhatsAppStatusFilter _selectedFilter = _WhatsAppStatusFilter.all;
 
   @override
   void initState() {
     super.initState();
+    WidgetsBinding.instance.addObserver(this);
     WidgetsBinding.instance.addPostFrameCallback((_) {
       if (mounted) {
-        widget.viewModel.loadWhatsAppStatuses();
+        widget.viewModel.loadWhatsAppStatuses(
+          autoRequestPermissionIfNeeded: true,
+        );
       }
     });
+  }
+
+  @override
+  void dispose() {
+    WidgetsBinding.instance.removeObserver(this);
+    super.dispose();
+  }
+
+  @override
+  void didChangeAppLifecycleState(AppLifecycleState state) {
+    if (state == AppLifecycleState.resumed && mounted) {
+      widget.viewModel.loadWhatsAppStatuses();
+    }
   }
 
   List<WhatsAppStatusMediaItem> _filterItems(
@@ -216,7 +232,7 @@ class _WhatsAppStatusScreenState extends State<WhatsAppStatusScreen> {
                     icon: Icons.refresh_rounded,
                     tooltip: 'Refresh Statuses',
                     size: 36,
-                    onTap: vm.loadWhatsAppStatuses,
+                    onTap: () => vm.loadWhatsAppStatuses(),
                   ),
                 ),
               ],
@@ -268,7 +284,7 @@ class _WhatsAppStatusScreenState extends State<WhatsAppStatusScreen> {
 
                 // Content area
                 Expanded(
-                  child: vm.isLoadingWhatsAppStatuses
+                  child: (vm.isLoadingWhatsAppStatuses && allItems.isEmpty)
                       ? const Center(
                           child: CircularProgressIndicator(
                             color: waGreen,
@@ -440,7 +456,7 @@ class _WhatsAppStatusScreenState extends State<WhatsAppStatusScreen> {
             ),
             const SizedBox(height: 8),
             Text(
-              'To list and download your friends\' viewed WhatsApp statuses, grant access to the WhatsApp .Statuses folder (tap "Use this folder" when prompted).',
+              'To automatically list your friends\' viewed WhatsApp statuses, tap "Use this folder" once when prompted.',
               textAlign: TextAlign.center,
               style: TextStyle(
                 fontSize: 12.5,
@@ -463,7 +479,7 @@ class _WhatsAppStatusScreenState extends State<WhatsAppStatusScreen> {
                   ),
                 ),
                 onPressed: () =>
-                    vm.requestWhatsAppStatusAccess(variant: 'whatsapp'),
+                    vm.requestWhatsAppStatusAccess(variant: 'auto'),
                 icon: const Icon(Icons.folder_open_rounded, size: 18),
                 label: const Text(
                   'Grant WhatsApp Status Access',
@@ -547,7 +563,7 @@ class _WhatsAppStatusScreenState extends State<WhatsAppStatusScreen> {
                     backgroundColor: waGreen,
                     foregroundColor: Colors.white,
                   ),
-                  onPressed: vm.loadWhatsAppStatuses,
+                  onPressed: () => vm.loadWhatsAppStatuses(),
                   icon: const Icon(Icons.refresh_rounded, size: 18),
                   label: const Text(
                     'Refresh Statuses',
@@ -556,7 +572,7 @@ class _WhatsAppStatusScreenState extends State<WhatsAppStatusScreen> {
                 ),
                 OutlinedButton.icon(
                   onPressed: () =>
-                      vm.requestWhatsAppStatusAccess(variant: 'whatsapp'),
+                      vm.requestWhatsAppStatusAccess(variant: 'auto'),
                   icon: const Icon(Icons.folder_open_rounded, size: 18),
                   label: const Text(
                     'Change Folder',
@@ -579,7 +595,6 @@ class _WhatsAppStatusScreenState extends State<WhatsAppStatusScreen> {
   }) {
     final isSaved = vm.isWhatsAppStatusSaved(item);
     final isSaving = vm.isSavingWhatsAppStatus(item.id);
-    final file = File(item.filePath);
 
     return _buildSurfaceCard(
       key: ValueKey('wa_status_card_${item.id}'),
@@ -602,14 +617,15 @@ class _WhatsAppStatusScreenState extends State<WhatsAppStatusScreen> {
                     borderRadius: const BorderRadius.vertical(
                       top: Radius.circular(18),
                     ),
-                    child: !item.isVideo && file.existsSync()
-                        ? Image.file(
-                            file,
-                            fit: BoxFit.cover,
-                            errorBuilder: (_, _, _) =>
-                                _buildMediaPlaceholder(item, palette, accent),
-                          )
-                        : _buildMediaPlaceholder(item, palette, accent),
+                    child: LocalMediaThumbnail(
+                      key: ValueKey('wa_status_thumb_${item.id}'),
+                      mediaFilePath: item.filePath,
+                      thumbnailUrlOrPath: item.thumbnailPath,
+                      isVideo: item.isVideo,
+                      isImage: !item.isVideo,
+                      thumbnailLoader: vm.getVideoThumbnail,
+                      placeholder: _buildMediaPlaceholder(item, palette, accent),
+                    ),
                   ),
                   // Top badges
                   Positioned(

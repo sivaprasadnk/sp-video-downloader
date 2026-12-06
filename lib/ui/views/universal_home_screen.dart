@@ -6,6 +6,7 @@ import 'package:universal_video_downloader_mobile/ui/core/studio_theme.dart';
 import 'package:universal_video_downloader_mobile/ui/view_models/universal_downloader_view_model.dart';
 import 'package:universal_video_downloader_mobile/ui/views/media_preview_dialog.dart';
 import 'package:universal_video_downloader_mobile/ui/views/whatsapp_status_screen.dart';
+import 'package:universal_video_downloader_mobile/ui/views/widgets/local_media_thumbnail.dart';
 import 'package:universal_video_downloader_mobile/ui/views/widgets/settings_bottom_sheet.dart';
 import 'package:universal_video_downloader_mobile/ui/views/widgets/studio_drawer.dart';
 
@@ -43,6 +44,7 @@ class _UniversalHomeScreenState extends State<UniversalHomeScreen>
   _StreamFilterCategory _selectedStreamFilter = _StreamFilterCategory.all;
   String? _lastMediaId;
   int _lastHandledSharePromptNonce = 0;
+  int _lastHandledOpenRecordNonce = 0;
   bool _isSharePromptDialogOpen = false;
 
   @override
@@ -62,6 +64,11 @@ class _UniversalHomeScreenState extends State<UniversalHomeScreen>
         },
       );
     }
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (mounted) {
+        _checkPendingOpenSavedRecord();
+      }
+    });
   }
 
   @override
@@ -91,6 +98,8 @@ class _UniversalHomeScreenState extends State<UniversalHomeScreen>
       }
     }
 
+    _checkPendingOpenSavedRecord();
+
     final vm = widget.viewModel;
     final pendingMedia = vm.pendingSharedMediaForPrompt;
     final promptNonce = vm.sharePromptNonce;
@@ -102,6 +111,23 @@ class _UniversalHomeScreenState extends State<UniversalHomeScreen>
       WidgetsBinding.instance.addPostFrameCallback((_) {
         if (!mounted) return;
         _showSharedVideoQualityPromptDialog(context, vm, pendingMedia);
+      });
+    }
+  }
+
+  void _checkPendingOpenSavedRecord() {
+    final vm = widget.viewModel;
+    final pendingRec = vm.pendingOpenSavedRecord;
+    final openNonce = vm.openSavedRecordNonce;
+    if (pendingRec != null &&
+        openNonce != _lastHandledOpenRecordNonce &&
+        mounted) {
+      _lastHandledOpenRecordNonce = openNonce;
+      vm.clearPendingOpenSavedRecord();
+      setState(() => _selectedTabIndex = 1);
+      WidgetsBinding.instance.addPostFrameCallback((_) {
+        if (!mounted) return;
+        _openSavedPreview(context, vm, pendingRec);
       });
     }
   }
@@ -1857,15 +1883,15 @@ class _UniversalHomeScreenState extends State<UniversalHomeScreen>
                 child: Stack(
                   fit: StackFit.expand,
                   children: [
-                    if (latest.thumbnailUrl.isNotEmpty)
-                      Image.network(
-                        latest.thumbnailUrl,
-                        fit: BoxFit.cover,
-                        errorBuilder: (_, _, _) =>
-                            _HeroFallbackCanvas(accent: accent),
-                      )
-                    else
-                      _HeroFallbackCanvas(accent: accent),
+                    LocalMediaThumbnail(
+                      key: ValueKey('featured_saved_thumb_${latest.id}'),
+                      mediaFilePath: latest.filePath,
+                      thumbnailUrlOrPath: latest.thumbnailUrl,
+                      isVideo: latest.isVideo,
+                      isImage: latest.isImage,
+                      thumbnailLoader: vm.getVideoThumbnail,
+                      placeholder: _HeroFallbackCanvas(accent: accent),
+                    ),
                     DecoratedBox(
                       decoration: BoxDecoration(
                         color: Colors.black.withValues(alpha: 0.35),
@@ -1995,21 +2021,19 @@ class _UniversalHomeScreenState extends State<UniversalHomeScreen>
                         child: SizedBox(
                           width: 50,
                           height: 50,
-                          child: rec.thumbnailUrl.isNotEmpty
-                              ? Image.network(
-                                  rec.thumbnailUrl,
-                                  fit: BoxFit.cover,
-                                  errorBuilder: (_, _, _) => _SavedRingBadge(
-                                    label: rec.container.toUpperCase(),
-                                    accent: accent,
-                                    palette: palette,
-                                  ),
-                                )
-                              : _SavedRingBadge(
-                                  label: rec.container.toUpperCase(),
-                                  accent: accent,
-                                  palette: palette,
-                                ),
+                          child: LocalMediaThumbnail(
+                            key: ValueKey('saved_record_thumb_${rec.id}'),
+                            mediaFilePath: rec.filePath,
+                            thumbnailUrlOrPath: rec.thumbnailUrl,
+                            isVideo: rec.isVideo,
+                            isImage: rec.isImage,
+                            thumbnailLoader: vm.getVideoThumbnail,
+                            placeholder: _SavedRingBadge(
+                              label: rec.container.toUpperCase(),
+                              accent: accent,
+                              palette: palette,
+                            ),
+                          ),
                         ),
                       ),
                       const SizedBox(width: 11),

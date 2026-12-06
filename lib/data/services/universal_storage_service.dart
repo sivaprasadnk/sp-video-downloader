@@ -15,6 +15,103 @@ class UniversalStorageService {
   static const String _indexFileName = 'omnisave_library_index.json';
   static const String galleryAlbumName = 'SP Video Downloader';
 
+  final Map<String, String> _videoThumbCache = {};
+  final Map<String, Future<String?>> _inFlightThumbRequests = {};
+  void Function(Map<String, dynamic> event)? _bgDownloadEventHandler;
+  bool _nativeCallbackInstalled = false;
+
+  bool get supportsNativeBackgroundDownload => !kIsWeb && Platform.isAndroid;
+
+  void setBackgroundDownloadEventHandler(
+    void Function(Map<String, dynamic> event)? handler,
+  ) {
+    _bgDownloadEventHandler = handler;
+    if (!_nativeCallbackInstalled && !kIsWeb && Platform.isAndroid) {
+      _nativeCallbackInstalled = true;
+      _nativeChannel.setMethodCallHandler((call) async {
+        if (call.method == 'onBackgroundDownloadEvent' &&
+            call.arguments is Map) {
+          final raw = call.arguments as Map<dynamic, dynamic>;
+          final mapped = raw.map(
+            (key, value) => MapEntry(key.toString(), value),
+          );
+          _bgDownloadEventHandler?.call(mapped);
+        }
+      });
+    }
+  }
+
+  Future<Map<String, dynamic>?> getActiveBackgroundDownload() async {
+    if (!supportsNativeBackgroundDownload) return null;
+    try {
+      final raw = await _nativeChannel.invokeMethod<Map<dynamic, dynamic>>(
+        'getActiveBackgroundDownload',
+      );
+      if (raw == null) return null;
+      return raw.map((key, value) => MapEntry(key.toString(), value));
+    } catch (_) {
+      return null;
+    }
+  }
+
+  Future<bool> startNativeBackgroundDownload({
+    required ExtractedMediaDetails media,
+    required MediaStreamOption stream,
+  }) async {
+    if (!supportsNativeBackgroundDownload) return false;
+    final libDir = await getLibraryDirectory();
+    final workDir = await getTempWorkDirectory();
+    final paired = stream.pairedAudioStream;
+
+    final payload = <String, dynamic>{
+      'mediaId': media.id,
+      'platform': media.platform.name,
+      'platformShortTag': media.platform.shortTag,
+      'title': media.title,
+      'author': media.author,
+      'description': media.description,
+      'sourceUrl': media.sourceUrl,
+      'thumbnailUrl': media.thumbnailUrl,
+      'streamId': stream.id,
+      'streamLabel': stream.label,
+      'qualityLabel': stream.qualityLabel,
+      'container': stream.container,
+      'category': stream.category.name,
+      'downloadUrl': stream.downloadUrl,
+      'estimatedSizeBytes': stream.estimatedSizeBytes,
+      'ytVideoId': stream.ytVideoId,
+      'ytStreamTag': stream.ytStreamTag,
+      'durationSeconds': stream.durationSeconds,
+      'requestHeaders': stream.requestHeaders,
+      'libraryDirPath': libDir.path,
+      'tempWorkDirPath': workDir.path,
+      if (paired != null)
+        'pairedAudio': <String, dynamic>{
+          'id': paired.id,
+          'container': paired.container,
+          'downloadUrl': paired.downloadUrl,
+          'estimatedSizeBytes': paired.estimatedSizeBytes,
+          'ytVideoId': paired.ytVideoId,
+          'ytStreamTag': paired.ytStreamTag,
+          'durationSeconds': paired.durationSeconds,
+          'requestHeaders': paired.requestHeaders,
+        },
+    };
+
+    final started = await _nativeChannel.invokeMethod<bool>(
+      'startBackgroundDownload',
+      <String, dynamic>{'payloadJson': jsonEncode(payload)},
+    );
+    return started ?? false;
+  }
+
+  Future<void> cancelNativeBackgroundDownload() async {
+    if (!supportsNativeBackgroundDownload) return;
+    try {
+      await _nativeChannel.invokeMethod<bool>('cancelBackgroundDownload');
+    } catch (_) {}
+  }
+
   Future<Directory> getLibraryDirectory() async {
     final baseDir = await getApplicationDocumentsDirectory();
     final libDir = Directory('${baseDir.path}/omnisave_library');
@@ -131,6 +228,11 @@ class UniversalStorageService {
       }
     }
 
+    var effectiveThumbnail = media.thumbnailUrl;
+    if (effectiveThumbnail.isEmpty && stream.isVideo) {
+      effectiveThumbnail = await generateVideoThumbnail(savedFile.path) ?? '';
+    }
+
     final record = SavedUniversalMediaRecord(
       id: '${media.id}_$timestamp',
       platform: media.platform,
@@ -139,7 +241,7 @@ class UniversalStorageService {
       qualityLabel: stream.qualityLabel,
       container: ext.toUpperCase(),
       filePath: savedFile.path,
-      thumbnailUrl: media.thumbnailUrl,
+      thumbnailUrl: effectiveThumbnail,
       savedAt: DateTime.now(),
       sizeBytes: sizeBytes,
       savedToGallery: savedToGallery,
@@ -293,7 +395,7 @@ class UniversalStorageService {
     }
   }
 
-  Future<bool> requestWhatsAppStatusAccess({String variant = 'whatsapp'}) async {
+  Future<bool> requestWhatsAppStatusAccess({String variant = 'auto'}) async {
     if (kIsWeb || !Platform.isAndroid) return false;
     try {
       final granted = await _nativeChannel.invokeMethod<bool>(
@@ -303,6 +405,49 @@ class UniversalStorageService {
       return granted ?? false;
     } catch (_) {
       return false;
+    }
+  }
+
+  Future<String?> generateVideoThumbnail(String videoPath) async {
+    if (videoPath.isEmpty || kIsWeb || !Platform.isAndroid) return null;
+    final cached = _videoThumbCache[videoPath];
+    if (cached != null && File(cached).existsSync()) {
+      return cached;
+    }
+    final existingInFlight = _inFlightThumbRequests[videoPath];
+    if (existingInFlight != null) {
+      return existingInFlight;
+    }
+    final future = _generateVideoThumbnailInternal(videoPath);
+    _inFlightThumbRequests[videoPath] = future;
+    try {
+      return await future;
+    } finally {
+      _inFlightThumbRequests.remove(videoPath);
+    }
+  }
+
+  Future<String?> _generateVideoThumbnailInternal(String videoPath) async {
+    try {
+      final workDir = await getTempWorkDirectory();
+      final thumbPath = await _nativeChannel.invokeMethod<String>(
+        'generateVideoThumbnail',
+        <String, dynamic>{
+          'videoPath': videoPath,
+          'tempDirPath': workDir.path,
+        },
+      );
+      if (thumbPath != null &&
+          thumbPath.isNotEmpty &&
+          await File(thumbPath).exists()) {
+        _videoThumbCache[videoPath] = thumbPath;
+        return thumbPath;
+      }
+      return null;
+    } on MissingPluginException {
+      return null;
+    } catch (_) {
+      return null;
     }
   }
 
@@ -367,6 +512,18 @@ class UniversalStorageService {
       }
     }
 
+    var resolvedThumbnail = '';
+    if (statusItem.isVideo) {
+      if (statusItem.thumbnailPath.isNotEmpty &&
+          await File(statusItem.thumbnailPath).exists()) {
+        resolvedThumbnail = statusItem.thumbnailPath;
+      } else {
+        resolvedThumbnail = await generateVideoThumbnail(savedFile.path) ?? '';
+      }
+    } else {
+      resolvedThumbnail = savedFile.path;
+    }
+
     final record = SavedUniversalMediaRecord(
       id: '${statusItem.id}_$timestamp',
       platform: MediaPlatform.whatsapp,
@@ -375,7 +532,7 @@ class UniversalStorageService {
       qualityLabel: statusItem.qualityLabel,
       container: ext.toUpperCase(),
       filePath: savedFile.path,
-      thumbnailUrl: '',
+      thumbnailUrl: resolvedThumbnail,
       savedAt: DateTime.now(),
       sizeBytes: sizeBytes,
       savedToGallery: savedToGallery,
