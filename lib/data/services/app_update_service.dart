@@ -61,9 +61,9 @@ class AppUpdateService {
   final http.Client _http;
 
   static const String _githubReleasesApi =
-      'https://api.github.com/repos/sivaprasadnk/portfolio_webapp/releases/latest';
+      'https://api.github.com/repos/sivaprasadnk/sp-video-downloader/releases/latest';
   static const String _fallbackDownloadPage =
-      'https://github.com/sivaprasadnk/portfolio_webapp/releases';
+      'https://github.com/sivaprasadnk/sp-video-downloader/releases';
 
   Future<AppVersionInfo> getCurrentVersionInfo() async {
     try {

@@ -52,3 +52,6 @@ app.*.map.json
 **/mapping.txt
 **/*.apk
 **/*.aab
+**/*.symbols
+**/.gradle/
+**/local.properties
