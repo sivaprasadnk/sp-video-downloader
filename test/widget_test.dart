@@ -17,6 +17,8 @@ import 'package:youtube_explode_dart/youtube_explode_dart.dart' as yte;
 
 class _FakeAppUpdateService extends AppUpdateService {
   AppUpdateCandidate? candidateToReturn;
+  int openReviewCalls = 0;
+  bool openReviewResult = true;
 
   @override
   Future<AppVersionInfo> getCurrentVersionInfo() async {
@@ -28,6 +30,14 @@ class _FakeAppUpdateService extends AppUpdateService {
     required AppVersionInfo current,
   }) async {
     return candidateToReturn;
+  }
+
+  @override
+  Future<bool> openPlayStoreReview({
+    required AppVersionInfo current,
+  }) async {
+    openReviewCalls++;
+    return openReviewResult;
   }
 }
 
@@ -515,7 +525,7 @@ void main() {
 
       // Version is pinned at bottom of Drawer
       expect(find.byKey(const ValueKey('drawer_version_label')), findsOneWidget);
-      expect(find.text('v1.0.4 (Build 5)'), findsOneWidget);
+      expect(find.text('v1.0.5 (Build 7)'), findsOneWidget);
 
       // Toggle Appearance in Drawer
       expect(vm.isDarkMode, isTrue);
@@ -535,7 +545,7 @@ void main() {
       expect(find.byType(Drawer), findsNothing);
       expect(find.byType(SnackBar), findsOneWidget);
       expect(
-        find.text('You are on the latest version (v1.0.4 (Build 5)).'),
+        find.text('You are on the latest version (v1.0.5 (Build 7)).'),
         findsOneWidget,
       );
 
@@ -543,7 +553,7 @@ void main() {
       await tester.tap(find.byKey(const ValueKey('appbar_menu_btn')));
       await tester.pumpAndSettle();
       expect(
-        find.text('You are up to date (v1.0.4 (Build 5))'),
+        find.text('You are up to date (v1.0.5 (Build 7))'),
         findsOneWidget,
       );
 
@@ -2239,6 +2249,72 @@ void main() {
 
       expect(find.text('OFFLINE PLAYER'), findsOneWidget);
       expect(find.byType(UniversalMediaPreviewDialog), findsOneWidget);
+    });
+  });
+
+  group('Rate App drawer menu & Play Store review confirmation', () {
+    testWidgets(
+        'drawer shows Rate App menu, asks for confirmation first, cancels on Not Now, and opens Play Store review on Add Review',
+        (tester) async {
+      final fakeUpdates = _FakeAppUpdateService();
+      final vm = UniversalDownloaderViewModel(updateService: fakeUpdates);
+
+      await tester.pumpWidget(
+        UniversalVideoDownloaderApp(
+          viewModel: vm,
+          enableLaunchSideEffects: false,
+        ),
+      );
+      await tester.pumpAndSettle();
+
+      // 1) Open Drawer and verify Rate App menu item
+      await tester.tap(find.byKey(const ValueKey('appbar_menu_btn')));
+      await tester.pumpAndSettle();
+
+      final rateTile = find.byKey(const ValueKey('drawer_rate_app_tile'));
+      await tester.ensureVisible(rateTile);
+      await tester.pumpAndSettle();
+      expect(rateTile, findsOneWidget);
+      expect(find.text('Rate App'), findsOneWidget);
+      expect(find.text('Leave a review on Google Play'), findsOneWidget);
+
+      // 2) Tap Rate App -> closes drawer and opens confirmation dialog without launching Play Store yet
+      await tester.tap(rateTile);
+      await tester.pumpAndSettle();
+
+      expect(find.byType(Drawer), findsNothing);
+      expect(
+        find.byKey(const ValueKey('rate_app_confirm_dialog')),
+        findsOneWidget,
+      );
+      expect(find.text('Rate SP Video Downloader?'), findsOneWidget);
+      expect(fakeUpdates.openReviewCalls, 0);
+
+      // 3) Tap "Not Now" -> closes confirmation dialog without launching Play Store
+      await tester.tap(find.byKey(const ValueKey('rate_app_cancel_btn')));
+      await tester.pumpAndSettle();
+      expect(
+        find.byKey(const ValueKey('rate_app_confirm_dialog')),
+        findsNothing,
+      );
+      expect(fakeUpdates.openReviewCalls, 0);
+
+      // 4) Open Drawer again -> tap Rate App -> tap "Add Review" -> launches Play Store review
+      await tester.tap(find.byKey(const ValueKey('appbar_menu_btn')));
+      await tester.pumpAndSettle();
+      await tester.ensureVisible(rateTile);
+      await tester.pumpAndSettle();
+      await tester.tap(rateTile);
+      await tester.pumpAndSettle();
+
+      await tester.tap(find.byKey(const ValueKey('rate_app_confirm_btn')));
+      await tester.pumpAndSettle();
+
+      expect(
+        find.byKey(const ValueKey('rate_app_confirm_dialog')),
+        findsNothing,
+      );
+      expect(fakeUpdates.openReviewCalls, 1);
     });
   });
 }

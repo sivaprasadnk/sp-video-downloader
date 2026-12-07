@@ -188,6 +188,7 @@ class _UniversalHomeScreenState extends State<UniversalHomeScreen>
           onSelectTab: (idx) => setState(() => _selectedTabIndex = idx),
           onOpenSettings: () => showStudioSettingsSheet(context, vm),
           onCheckForUpdates: () => _handleCheckForUpdates(context, vm),
+          onRateApp: () => _handleRateApp(context, vm),
           onOpenWhatsAppStatus: () {
             Navigator.of(context).push(
               MaterialPageRoute<void>(
@@ -945,6 +946,114 @@ class _UniversalHomeScreenState extends State<UniversalHomeScreen>
           ),
         ),
       );
+  }
+
+  Future<void> _handleRateApp(
+    BuildContext context,
+    UniversalDownloaderViewModel vm,
+  ) async {
+    if (_scaffoldKey.currentState?.isDrawerOpen ?? false) {
+      _scaffoldKey.currentState?.closeDrawer();
+    }
+
+    final palette = StudioPalette.of(context);
+    final confirmed = await showDialog<bool>(
+      context: context,
+      builder: (dialogCtx) => AlertDialog(
+        key: const ValueKey('rate_app_confirm_dialog'),
+        title: Row(
+          children: [
+            Container(
+              width: 36,
+              height: 36,
+              decoration: BoxDecoration(
+                color: palette.amber.withValues(alpha: 0.16),
+                borderRadius: BorderRadius.circular(10),
+                border: Border.all(
+                  color: palette.amber.withValues(alpha: 0.45),
+                ),
+              ),
+              child: Icon(
+                Icons.star_rounded,
+                color: palette.amber,
+                size: 20,
+              ),
+            ),
+            const SizedBox(width: 10),
+            Expanded(
+              child: Text(
+                'Rate SP Video Downloader?',
+                style: TextStyle(
+                  fontSize: 17,
+                  fontWeight: FontWeight.w800,
+                  color: palette.textPrimary,
+                ),
+              ),
+            ),
+          ],
+        ),
+        content: Column(
+          mainAxisSize: MainAxisSize.min,
+          crossAxisAlignment: CrossAxisAlignment.stretch,
+          children: [
+            Row(
+              mainAxisAlignment: MainAxisAlignment.center,
+              children: List.generate(
+                5,
+                (_) => Padding(
+                  padding: const EdgeInsets.symmetric(horizontal: 3),
+                  child: Icon(
+                    Icons.star_rounded,
+                    color: palette.amber,
+                    size: 26,
+                  ),
+                ),
+              ),
+            ),
+            const SizedBox(height: 12),
+            Text(
+              'Enjoying fast HD downloads and status saving? Would you like to open Google Play Store to add a review?',
+              textAlign: TextAlign.center,
+              style: TextStyle(
+                fontSize: 13.5,
+                height: 1.38,
+                color: palette.textMuted,
+              ),
+            ),
+          ],
+        ),
+        actions: [
+          TextButton(
+            key: const ValueKey('rate_app_cancel_btn'),
+            onPressed: () => Navigator.of(dialogCtx).pop(false),
+            child: const Text('Not Now'),
+          ),
+          FilledButton.icon(
+            key: const ValueKey('rate_app_confirm_btn'),
+            style: FilledButton.styleFrom(
+              backgroundColor: palette.primary,
+              foregroundColor: Colors.white,
+            ),
+            onPressed: () => Navigator.of(dialogCtx).pop(true),
+            icon: const Icon(Icons.rate_review_rounded, size: 18),
+            label: const Text('Add Review'),
+          ),
+        ],
+      ),
+    );
+
+    if (confirmed != true) return;
+
+    final opened = await vm.openPlayStoreReview();
+    if (!opened && context.mounted) {
+      ScaffoldMessenger.of(context)
+        ..hideCurrentSnackBar()
+        ..showSnackBar(
+          const SnackBar(
+            content: Text('Could not open Google Play Store right now.'),
+          ),
+        );
+    }
   }
 
   void _openStreamPreview(

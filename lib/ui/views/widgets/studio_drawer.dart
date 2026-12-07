@@ -13,6 +13,7 @@ class StudioNavigationDrawer extends StatelessWidget {
     required this.onOpenSettings,
     required this.onCheckForUpdates,
     this.onOpenWhatsAppStatus,
+    this.onRateApp,
   });
 
   final UniversalDownloaderViewModel viewModel;
@@ -21,6 +22,7 @@ class StudioNavigationDrawer extends StatelessWidget {
   final VoidCallback onOpenSettings;
   final VoidCallback onCheckForUpdates;
   final VoidCallback? onOpenWhatsAppStatus;
+  final VoidCallback? onRateApp;
 
   @override
   Widget build(BuildContext context) {
@@ -278,6 +280,24 @@ class StudioNavigationDrawer extends StatelessWidget {
                     onTap: () {
                       Navigator.of(context).pop();
                       onCheckForUpdates();
+                    },
+                  ),
+                  const SizedBox(height: 6),
+                  _DrawerMenuTile(
+                    key: const ValueKey('drawer_rate_app_tile'),
+                    palette: palette,
+                    icon: Icons.star_rounded,
+                    iconColor: palette.amber,
+                    title: 'Rate App',
+                    subtitle: 'Leave a review on Google Play',
+                    trailing: Icon(
+                      Icons.open_in_new_rounded,
+                      size: 17,
+                      color: palette.textMuted,
+                    ),
+                    onTap: () {
+                      Navigator.of(context).pop();
+                      onRateApp?.call();
                     },
                   ),
                 ],

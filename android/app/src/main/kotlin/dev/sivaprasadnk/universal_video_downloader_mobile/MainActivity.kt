@@ -73,7 +73,7 @@ class MainActivity : FlutterActivity() {
         val mediaChan = MethodChannel(messenger, nativeMediaChannelName)
         nativeMediaChannel = mediaChan
 
-        DownloadForegroundService.setEventListener { event ->
+        BackgroundDownloadEngine.setEventListener { event ->
             mediaChan.invokeMethod("onBackgroundDownloadEvent", event)
         }
 
@@ -91,24 +91,20 @@ class MainActivity : FlutterActivity() {
                     }
                     ensurePostNotificationPermissionIfNeeded()
                     try {
-                        val svcIntent = Intent(this, DownloadForegroundService::class.java).apply {
-                            action = DownloadForegroundService.ACTION_START_DOWNLOAD
-                            putExtra(DownloadForegroundService.EXTRA_PAYLOAD_JSON, payloadJson)
-                        }
-                        ContextCompat.startForegroundService(this, svcIntent)
+                        BackgroundDownloadEngine.startDownload(this, payloadJson)
                         result.success(true)
                     } catch (e: Exception) {
-                        result.error("BG_SERVICE_FAILED", e.message ?: "Could not start service", null)
+                        result.error("BG_SERVICE_FAILED", e.message ?: "Could not start download", null)
                     }
                 }
 
                 "cancelBackgroundDownload" -> {
-                    DownloadForegroundService.requestCancelFromApp()
+                    BackgroundDownloadEngine.requestCancel(this)
                     result.success(true)
                 }
 
                 "getActiveBackgroundDownload" -> {
-                    result.success(DownloadForegroundService.currentActiveState)
+                    result.success(BackgroundDownloadEngine.getOrRecoverActiveState(this))
                 }
 
                 "muxVideoAndAudio" -> {
@@ -312,7 +308,7 @@ class MainActivity : FlutterActivity() {
     }
 
     override fun onDestroy() {
-        DownloadForegroundService.setEventListener(null)
+        BackgroundDownloadEngine.setEventListener(null)
         nativeMediaChannel = null
         ioExecutor.shutdown()
         thumbExecutor.shutdown()
@@ -337,12 +333,12 @@ class MainActivity : FlutterActivity() {
 
     private fun consumeOpenSavedRecordId(intent: Intent?): String? {
         if (intent == null) return null
-        if (intent.action != DownloadForegroundService.ACTION_OPEN_SAVED_RECORD) return null
-        val recId = intent.getStringExtra(DownloadForegroundService.EXTRA_SAVED_RECORD_ID)
+        if (intent.action != BackgroundDownloadEngine.ACTION_OPEN_SAVED_RECORD) return null
+        val recId = intent.getStringExtra(BackgroundDownloadEngine.EXTRA_SAVED_RECORD_ID)
             ?.trim()
             ?.ifBlank { null }
         intent.action = Intent.ACTION_MAIN
-        intent.removeExtra(DownloadForegroundService.EXTRA_SAVED_RECORD_ID)
+        intent.removeExtra(BackgroundDownloadEngine.EXTRA_SAVED_RECORD_ID)
         return recId
     }
 

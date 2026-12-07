@@ -745,6 +745,10 @@ class UniversalDownloaderViewModel extends ChangeNotifier {
     return _updateService.triggerUpdateDownload(candidate);
   }
 
+  Future<bool> openPlayStoreReview() async {
+    return _updateService.openPlayStoreReview(current: _appVersionInfo);
+  }
+
   Future<void> loadWhatsAppStatuses({
     bool autoRequestPermissionIfNeeded = false,
   }) async {

@@ -28,8 +28,8 @@ class AppVersionInfo {
   static const AppVersionInfo fallback = AppVersionInfo(
     appName: 'SP Video Downloader',
     packageName: 'dev.sivaprasadnk.universal_video_downloader_mobile',
-    version: '1.0.4',
-    buildNumber: '5',
+    version: '1.0.5',
+    buildNumber: '7',
   );
 }
 
@@ -120,7 +120,7 @@ class AppUpdateService {
             Uri.parse(_githubReleasesApi),
             headers: const {
               'Accept': 'application/vnd.github+json',
-              'User-Agent': 'UniversalVideoDownloaderMobile/1.0.4',
+              'User-Agent': 'UniversalVideoDownloaderMobile/1.0.5',
             },
           )
           .timeout(const Duration(seconds: 7));
@@ -206,6 +206,36 @@ class AppUpdateService {
     final uri = Uri.tryParse(candidate.downloadUrl);
     if (uri == null) return false;
     return launchUrl(uri, mode: LaunchMode.externalApplication);
+  }
+
+  Future<bool> openPlayStoreReview({
+    required AppVersionInfo current,
+  }) async {
+    final pkg = current.packageName.isNotEmpty
+        ? current.packageName
+        : AppVersionInfo.fallback.packageName;
+
+    if (!kIsWeb && Platform.isAndroid) {
+      final marketUri = Uri.parse('market://details?id=$pkg');
+      try {
+        final launchedMarket = await launchUrl(
+          marketUri,
+          mode: LaunchMode.externalApplication,
+        );
+        if (launchedMarket) return true;
+      } catch (_) {
+        // Fall through to HTTPS Play Store URL.
+      }
+    }
+
+    final webPlayUri = Uri.parse(
+      'https://play.google.com/store/apps/details?id=$pkg&showAllReviews=true',
+    );
+    try {
+      return await launchUrl(webPlayUri, mode: LaunchMode.externalApplication);
+    } catch (_) {
+      return false;
+    }
   }
 
   bool _isRemoteVersionNewer(String remote, String local) {
