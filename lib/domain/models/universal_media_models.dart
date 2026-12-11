@@ -5,8 +5,12 @@ enum MediaPlatform {
   twitterX,
   tiktok,
   reddit,
-  vimeo,
+  threads,
+  bluesky,
   pinterest,
+  linkedin,
+  vimeo,
+  dailymotion,
   whatsapp,
   directMedia,
   genericWeb;
@@ -18,8 +22,12 @@ enum MediaPlatform {
         MediaPlatform.twitterX => 'X / Twitter',
         MediaPlatform.tiktok => 'TikTok',
         MediaPlatform.reddit => 'Reddit',
-        MediaPlatform.vimeo => 'Vimeo',
+        MediaPlatform.threads => 'Threads',
+        MediaPlatform.bluesky => 'Bluesky',
         MediaPlatform.pinterest => 'Pinterest',
+        MediaPlatform.linkedin => 'LinkedIn',
+        MediaPlatform.vimeo => 'Vimeo',
+        MediaPlatform.dailymotion => 'Dailymotion',
         MediaPlatform.whatsapp => 'WhatsApp',
         MediaPlatform.directMedia => 'Direct Video/Audio',
         MediaPlatform.genericWeb => 'Web Media',
@@ -32,8 +40,12 @@ enum MediaPlatform {
         MediaPlatform.twitterX => 'X',
         MediaPlatform.tiktok => 'TT',
         MediaPlatform.reddit => 'RD',
-        MediaPlatform.vimeo => 'VM',
+        MediaPlatform.threads => 'TH',
+        MediaPlatform.bluesky => 'BS',
         MediaPlatform.pinterest => 'PN',
+        MediaPlatform.linkedin => 'IN',
+        MediaPlatform.vimeo => 'VM',
+        MediaPlatform.dailymotion => 'DM',
         MediaPlatform.whatsapp => 'WA',
         MediaPlatform.directMedia => 'FILE',
         MediaPlatform.genericWeb => 'WEB',
@@ -46,8 +58,12 @@ enum MediaPlatform {
         MediaPlatform.twitterX => 0xFF0EA5E9,
         MediaPlatform.tiktok => 0xFF14B8A6,
         MediaPlatform.reddit => 0xFFF97316,
-        MediaPlatform.vimeo => 0xFF06B6D4,
+        MediaPlatform.threads => 0xFFA855F7,
+        MediaPlatform.bluesky => 0xFF0284C7,
         MediaPlatform.pinterest => 0xFFE11D48,
+        MediaPlatform.linkedin => 0xFF0A66C2,
+        MediaPlatform.vimeo => 0xFF06B6D4,
+        MediaPlatform.dailymotion => 0xFF3B82F6,
         MediaPlatform.whatsapp => 0xFF25D366,
         MediaPlatform.directMedia => 0xFF10B981,
         MediaPlatform.genericWeb => 0xFF8B5CF6,
@@ -59,6 +75,243 @@ enum StreamCategory {
   audioOnly,
   imageSlide,
   thumbnailCover,
+  subtitleCaption,
+}
+
+enum AutoDownloadQuality {
+  bestAvailable('Best HD'),
+  fullHd1080p('1080p'),
+  hd720p('720p Saver'),
+  audioOnly('Audio Only');
+
+  const AutoDownloadQuality(this.label);
+  final String label;
+}
+
+enum LibraryMediaTypeFilter {
+  all('All Types'),
+  videos('Videos'),
+  audio('Audio'),
+  photos('Photos'),
+  favorites('Favorites');
+
+  const LibraryMediaTypeFilter(this.label);
+  final String label;
+}
+
+enum LibrarySortOrder {
+  newest('Newest'),
+  largest('Largest'),
+  titleAZ('Title A-Z');
+
+  const LibrarySortOrder(this.label);
+  final String label;
+}
+
+class StudioPreferences {
+  const StudioPreferences({
+    this.isDarkMode = true,
+    this.autoDownloadOnShare = false,
+    this.autoDetectClipboard = true,
+    this.autoSaveToGallery = true,
+    this.wifiOnlyDownloads = false,
+    this.preferredQuality = AutoDownloadQuality.bestAvailable,
+    this.vaultPin,
+  });
+
+  final bool isDarkMode;
+  final bool autoDownloadOnShare;
+  final bool autoDetectClipboard;
+  final bool autoSaveToGallery;
+  final bool wifiOnlyDownloads;
+  final AutoDownloadQuality preferredQuality;
+  final String? vaultPin;
+
+  bool get hasVaultPin => vaultPin != null && vaultPin!.trim().isNotEmpty;
+
+  StudioPreferences copyWith({
+    bool? isDarkMode,
+    bool? autoDownloadOnShare,
+    bool? autoDetectClipboard,
+    bool? autoSaveToGallery,
+    bool? wifiOnlyDownloads,
+    AutoDownloadQuality? preferredQuality,
+    String? vaultPin,
+    bool clearVaultPin = false,
+  }) {
+    return StudioPreferences(
+      isDarkMode: isDarkMode ?? this.isDarkMode,
+      autoDownloadOnShare: autoDownloadOnShare ?? this.autoDownloadOnShare,
+      autoDetectClipboard: autoDetectClipboard ?? this.autoDetectClipboard,
+      autoSaveToGallery: autoSaveToGallery ?? this.autoSaveToGallery,
+      wifiOnlyDownloads: wifiOnlyDownloads ?? this.wifiOnlyDownloads,
+      preferredQuality: preferredQuality ?? this.preferredQuality,
+      vaultPin: clearVaultPin ? null : (vaultPin ?? this.vaultPin),
+    );
+  }
+
+  Map<String, dynamic> toJson() => {
+        'isDarkMode': isDarkMode,
+        'autoDownloadOnShare': autoDownloadOnShare,
+        'autoDetectClipboard': autoDetectClipboard,
+        'autoSaveToGallery': autoSaveToGallery,
+        'wifiOnlyDownloads': wifiOnlyDownloads,
+        'preferredQuality': preferredQuality.name,
+        'vaultPin': vaultPin,
+      };
+
+  factory StudioPreferences.fromJson(Map<String, dynamic> json) {
+    final qualityName = json['preferredQuality'] as String?;
+    final quality = AutoDownloadQuality.values.firstWhere(
+      (q) => q.name == qualityName,
+      orElse: () => AutoDownloadQuality.bestAvailable,
+    );
+    return StudioPreferences(
+      isDarkMode: json['isDarkMode'] as bool? ?? true,
+      autoDownloadOnShare: json['autoDownloadOnShare'] as bool? ?? false,
+      autoDetectClipboard: json['autoDetectClipboard'] as bool? ?? true,
+      autoSaveToGallery: json['autoSaveToGallery'] as bool? ?? true,
+      wifiOnlyDownloads: json['wifiOnlyDownloads'] as bool? ?? false,
+      preferredQuality: quality,
+      vaultPin: json['vaultPin'] as String?,
+    );
+  }
+}
+
+class PlaylistVideoEntry {
+  const PlaylistVideoEntry({
+    required this.videoId,
+    required this.title,
+    required this.author,
+    required this.durationLabel,
+    required this.thumbnailUrl,
+    required this.watchUrl,
+  });
+
+  final String videoId;
+  final String title;
+  final String author;
+  final String durationLabel;
+  final String thumbnailUrl;
+  final String watchUrl;
+}
+
+class RecentExtractionRecord {
+  const RecentExtractionRecord({
+    required this.id,
+    required this.platform,
+    required this.sourceUrl,
+    required this.title,
+    required this.author,
+    required this.thumbnailUrl,
+    required this.durationLabel,
+    required this.streamCount,
+    required this.extractedAt,
+  });
+
+  final String id;
+  final MediaPlatform platform;
+  final String sourceUrl;
+  final String title;
+  final String author;
+  final String thumbnailUrl;
+  final String durationLabel;
+  final int streamCount;
+  final DateTime extractedAt;
+
+  Map<String, dynamic> toJson() => {
+        'id': id,
+        'platform': platform.name,
+        'sourceUrl': sourceUrl,
+        'title': title,
+        'author': author,
+        'thumbnailUrl': thumbnailUrl,
+        'durationLabel': durationLabel,
+        'streamCount': streamCount,
+        'extractedAt': extractedAt.toIso8601String(),
+      };
+
+  factory RecentExtractionRecord.fromJson(Map<String, dynamic> json) {
+    final platformName = json['platform'] as String? ?? 'genericWeb';
+    final platform = MediaPlatform.values.firstWhere(
+      (p) => p.name == platformName,
+      orElse: () => MediaPlatform.genericWeb,
+    );
+    return RecentExtractionRecord(
+      id: json['id'] as String? ?? '',
+      platform: platform,
+      sourceUrl: json['sourceUrl'] as String? ?? '',
+      title: json['title'] as String? ?? 'Extracted Media',
+      author: json['author'] as String? ?? '',
+      thumbnailUrl: json['thumbnailUrl'] as String? ?? '',
+      durationLabel: json['durationLabel'] as String? ?? '',
+      streamCount: (json['streamCount'] as num?)?.toInt() ?? 0,
+      extractedAt: DateTime.tryParse(json['extractedAt'] as String? ?? '') ??
+          DateTime.now(),
+    );
+  }
+}
+
+enum QueuedTaskStatus {
+  queued,
+  downloading,
+  paused,
+  completed,
+  failed,
+  cancelled,
+}
+
+class QueuedDownloadTask {
+  const QueuedDownloadTask({
+    required this.taskId,
+    required this.media,
+    required this.stream,
+    required this.status,
+    required this.enqueuedAt,
+    this.receivedBytes = 0,
+    this.totalBytes = 0,
+    this.stageLabel = 'Queued',
+    this.errorMessage,
+  });
+
+  final String taskId;
+  final ExtractedMediaDetails media;
+  final MediaStreamOption stream;
+  final QueuedTaskStatus status;
+  final DateTime enqueuedAt;
+  final int receivedBytes;
+  final int totalBytes;
+  final String stageLabel;
+  final String? errorMessage;
+
+  double? get fraction =>
+      totalBytes > 0 ? (receivedBytes / totalBytes).clamp(0.0, 1.0) : null;
+
+  bool get isActiveOrPending =>
+      status == QueuedTaskStatus.queued ||
+      status == QueuedTaskStatus.downloading ||
+      status == QueuedTaskStatus.paused;
+
+  QueuedDownloadTask copyWith({
+    QueuedTaskStatus? status,
+    int? receivedBytes,
+    int? totalBytes,
+    String? stageLabel,
+    String? errorMessage,
+    bool clearError = false,
+  }) {
+    return QueuedDownloadTask(
+      taskId: taskId,
+      media: media,
+      stream: stream,
+      status: status ?? this.status,
+      enqueuedAt: enqueuedAt,
+      receivedBytes: receivedBytes ?? this.receivedBytes,
+      totalBytes: totalBytes ?? this.totalBytes,
+      stageLabel: stageLabel ?? this.stageLabel,
+      errorMessage: clearError ? null : (errorMessage ?? this.errorMessage),
+    );
+  }
 }
 
 class MediaStreamOption {
@@ -76,12 +329,13 @@ class MediaStreamOption {
     this.requestHeaders = const {},
     this.durationSeconds = 0,
     this.pairedAudioStream,
+    this.languageCode,
   });
 
   final String id;
   final String label;
   final String qualityLabel; // e.g., "1080p Full HD", "720p HD", "160kbps M4A"
-  final String container; // "mp4", "m4a", "mp3", "jpg"
+  final String container; // "mp4", "m4a", "mp3", "jpg", "vtt", "srt"
   final StreamCategory category;
   final String downloadUrl;
   final int estimatedSizeBytes;
@@ -91,9 +345,11 @@ class MediaStreamOption {
   final Map<String, String> requestHeaders;
   final int durationSeconds;
   final MediaStreamOption? pairedAudioStream;
+  final String? languageCode;
 
   bool get isVideo => category == StreamCategory.videoWithAudio;
   bool get isAudio => category == StreamCategory.audioOnly;
+  bool get isSubtitle => category == StreamCategory.subtitleCaption;
   bool get isImage =>
       category == StreamCategory.imageSlide ||
       category == StreamCategory.thumbnailCover;
@@ -101,7 +357,9 @@ class MediaStreamOption {
 
   int get totalEstimatedSizeBytes {
     final audio = pairedAudioStream;
-    if (audio != null && estimatedSizeBytes > 0 && audio.estimatedSizeBytes > 0) {
+    if (audio != null &&
+        estimatedSizeBytes > 0 &&
+        audio.estimatedSizeBytes > 0) {
       return estimatedSizeBytes + audio.estimatedSizeBytes;
     }
     return estimatedSizeBytes;
@@ -142,6 +400,7 @@ class MediaStreamOption {
       requestHeaders: requestHeaders,
       durationSeconds: durationSeconds,
       pairedAudioStream: pairedAudioStream ?? this.pairedAudioStream,
+      languageCode: languageCode,
     );
   }
 }
@@ -158,6 +417,8 @@ class ExtractedMediaDetails {
     required this.durationLabel,
     required this.streams,
     this.detectedFromShare = false,
+    this.playlistTitle,
+    this.playlistEntries = const [],
   });
 
   final String id;
@@ -170,6 +431,10 @@ class ExtractedMediaDetails {
   final String durationLabel;
   final List<MediaStreamOption> streams;
   final bool detectedFromShare;
+  final String? playlistTitle;
+  final List<PlaylistVideoEntry> playlistEntries;
+
+  bool get isPlaylist => playlistEntries.isNotEmpty;
 
   List<MediaStreamOption> get videoStreams =>
       streams.where((s) => s.category == StreamCategory.videoWithAudio).toList();
@@ -180,11 +445,64 @@ class ExtractedMediaDetails {
   List<MediaStreamOption> get imageAndCoverStreams =>
       streams.where((s) => s.isImage).toList();
 
+  List<MediaStreamOption> get subtitleStreams => streams
+      .where((s) => s.category == StreamCategory.subtitleCaption)
+      .toList();
+
+  /// Returns distinct carousel items (multi-image slides or multi-video items) when a post has 2+ slides.
+  List<MediaStreamOption> get carouselBatchStreams {
+    final slideVideos = <int, MediaStreamOption>{};
+    for (final v in videoStreams) {
+      slideVideos.putIfAbsent(v.slideIndex, () => v);
+    }
+    final slideImages = imageAndCoverStreams
+        .where((s) => s.category == StreamCategory.imageSlide)
+        .toList();
+
+    if (slideVideos.length + slideImages.length >= 2) {
+      final combined = <MediaStreamOption>[
+        ...slideVideos.values,
+        ...slideImages,
+      ];
+      combined.sort((a, b) => a.slideIndex.compareTo(b.slideIndex));
+      return combined;
+    }
+    if (slideImages.length >= 2) {
+      return slideImages;
+    }
+    return const [];
+  }
+
   MediaStreamOption? get highestQualityStream {
     if (videoStreams.isNotEmpty) return videoStreams.first;
     if (audioStreams.isNotEmpty) return audioStreams.first;
     if (streams.isNotEmpty) return streams.first;
     return null;
+  }
+
+  MediaStreamOption? selectStreamForPreference(AutoDownloadQuality pref) {
+    if (streams.isEmpty) return null;
+    switch (pref) {
+      case AutoDownloadQuality.bestAvailable:
+        return highestQualityStream;
+      case AutoDownloadQuality.audioOnly:
+        if (audioStreams.isNotEmpty) return audioStreams.first;
+        return highestQualityStream;
+      case AutoDownloadQuality.fullHd1080p:
+        for (final v in videoStreams) {
+          if (v.qualityLabel.contains('1080')) return v;
+        }
+        return highestQualityStream;
+      case AutoDownloadQuality.hd720p:
+        for (final v in videoStreams) {
+          if (v.qualityLabel.contains('720') ||
+              v.qualityLabel.contains('480') ||
+              v.qualityLabel.toUpperCase().contains('SD')) {
+            return v;
+          }
+        }
+        return videoStreams.isNotEmpty ? videoStreams.last : highestQualityStream;
+    }
   }
 }
 
@@ -229,8 +547,9 @@ class ActiveDownloadProgress {
       case DownloadPhase.connecting:
         return '0% • Connecting...';
       case DownloadPhase.downloading:
-        final prefix =
-            (stagePrefix != null && stagePrefix!.isNotEmpty) ? '$stagePrefix • ' : '';
+        final prefix = (stagePrefix != null && stagePrefix!.isNotEmpty)
+            ? '$stagePrefix • '
+            : '';
         final recMb = (receivedBytes / (1024 * 1024)).toStringAsFixed(2);
         if (totalBytes > 0) {
           final totMb = (totalBytes / (1024 * 1024)).toStringAsFixed(2);
@@ -270,6 +589,8 @@ class SavedUniversalMediaRecord {
     required this.sourceUrl,
     this.caption = '',
     this.publicDownloadsUri,
+    this.isVaulted = false,
+    this.isFavorite = false,
   });
 
   final String id;
@@ -286,6 +607,8 @@ class SavedUniversalMediaRecord {
   final String sourceUrl;
   final String caption;
   final String? publicDownloadsUri;
+  final bool isVaulted;
+  final bool isFavorite;
 
   bool get isVideo {
     final ext = container.toLowerCase();
@@ -296,9 +619,24 @@ class SavedUniversalMediaRecord {
         ext == 'mkv';
   }
 
+  bool get isAudio {
+    final ext = container.toLowerCase();
+    return ext == 'm4a' ||
+        ext == 'mp3' ||
+        ext == 'wav' ||
+        ext == 'aac' ||
+        ext == 'ogg' ||
+        ext == 'opus';
+  }
+
   bool get isImage {
     final ext = container.toLowerCase();
     return ext == 'jpg' || ext == 'jpeg' || ext == 'png' || ext == 'webp';
+  }
+
+  bool get isSubtitle {
+    final ext = container.toLowerCase();
+    return ext == 'vtt' || ext == 'srt';
   }
 
   /// Returns the clean caption (or title fallback) for sharing, without any platform suffix.
@@ -313,6 +651,33 @@ class SavedUniversalMediaRecord {
     if (mb >= 1.0) return '${mb.toStringAsFixed(1)} MB';
     final kb = sizeBytes / 1024;
     return '${kb.toStringAsFixed(0)} KB';
+  }
+
+  SavedUniversalMediaRecord copyWith({
+    String? title,
+    String? filePath,
+    bool? savedToGallery,
+    bool? isVaulted,
+    bool? isFavorite,
+  }) {
+    return SavedUniversalMediaRecord(
+      id: id,
+      platform: platform,
+      title: title ?? this.title,
+      author: author,
+      qualityLabel: qualityLabel,
+      container: container,
+      filePath: filePath ?? this.filePath,
+      thumbnailUrl: thumbnailUrl,
+      savedAt: savedAt,
+      sizeBytes: sizeBytes,
+      savedToGallery: savedToGallery ?? this.savedToGallery,
+      sourceUrl: sourceUrl,
+      caption: caption,
+      publicDownloadsUri: publicDownloadsUri,
+      isVaulted: isVaulted ?? this.isVaulted,
+      isFavorite: isFavorite ?? this.isFavorite,
+    );
   }
 
   Map<String, dynamic> toJson() => {
@@ -330,6 +695,8 @@ class SavedUniversalMediaRecord {
         'sourceUrl': sourceUrl,
         'caption': caption,
         'publicDownloadsUri': publicDownloadsUri,
+        'isVaulted': isVaulted,
+        'isFavorite': isFavorite,
       };
 
   factory SavedUniversalMediaRecord.fromJson(Map<String, dynamic> json) {
@@ -354,6 +721,8 @@ class SavedUniversalMediaRecord {
       sourceUrl: json['sourceUrl'] as String? ?? '',
       caption: json['caption'] as String? ?? '',
       publicDownloadsUri: json['publicDownloadsUri'] as String?,
+      isVaulted: json['isVaulted'] as bool? ?? false,
+      isFavorite: json['isFavorite'] as bool? ?? false,
     );
   }
 }

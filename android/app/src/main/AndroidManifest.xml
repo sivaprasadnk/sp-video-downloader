@@ -1,5 +1,6 @@
 <manifest xmlns:android="http://schemas.android.com/apk/res/android">
     <uses-permission android:name="android.permission.INTERNET" />
+    <uses-permission android:name="android.permission.ACCESS_NETWORK_STATE" />
     <uses-permission android:name="android.permission.POST_NOTIFICATIONS" />
     <uses-permission android:name="android.permission.WAKE_LOCK" />
     <uses-permission
@@ -22,6 +23,7 @@
             android:taskAffinity=""
             android:theme="@style/LaunchTheme"
             android:configChanges="orientation|keyboardHidden|keyboard|screenSize|smallestScreenSize|locale|layoutDirection|fontScale|screenLayout|density|uiMode"
+            android:supportsPictureInPicture="true"
             android:hardwareAccelerated="true"
             android:windowSoftInputMode="adjustResize">
             <meta-data
@@ -73,6 +75,19 @@
                 <data android:host="www.reddit.com" />
                 <data android:host="vimeo.com" />
                 <data android:host="www.vimeo.com" />
+                <data android:host="threads.net" />
+                <data android:host="www.threads.net" />
+                <data android:host="threads.com" />
+                <data android:host="www.threads.com" />
+                <data android:host="bsky.app" />
+                <data android:host="pinterest.com" />
+                <data android:host="www.pinterest.com" />
+                <data android:host="pin.it" />
+                <data android:host="linkedin.com" />
+                <data android:host="www.linkedin.com" />
+                <data android:host="dailymotion.com" />
+                <data android:host="www.dailymotion.com" />
+                <data android:host="dai.ly" />
             </intent-filter>
 
             <!-- Custom app deep link scheme (spvideosaver://download?url=...) -->

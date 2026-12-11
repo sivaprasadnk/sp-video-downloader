@@ -32,18 +32,21 @@ class UniversalDownloaderViewModel extends ChangeNotifier {
   final Duration _shareRetryDelay;
   int _extractGeneration = 0;
   int _downloadGeneration = 0;
+  int _queueTaskSeq = 0;
 
-  bool _isDarkMode = true;
-  bool get isDarkMode => _isDarkMode;
+  StudioPreferences _preferences = const StudioPreferences();
+  StudioPreferences get preferences => _preferences;
+
+  bool get isDarkMode => _preferences.isDarkMode;
+  bool get autoDownloadOnShare => _preferences.autoDownloadOnShare;
+  bool get autoDetectClipboard => _preferences.autoDetectClipboard;
+  bool get autoSaveToGallery => _preferences.autoSaveToGallery;
+  bool get wifiOnlyDownloads => _preferences.wifiOnlyDownloads;
+  AutoDownloadQuality get preferredQuality => _preferences.preferredQuality;
+  bool get hasVaultPin => _preferences.hasVaultPin;
 
   bool _isExtracting = false;
   bool get isExtracting => _isExtracting;
-
-  bool _autoDownloadOnShare = false;
-  bool get autoDownloadOnShare => _autoDownloadOnShare;
-
-  bool _autoDetectClipboard = true;
-  bool get autoDetectClipboard => _autoDetectClipboard;
 
   String? _detectedClipboardUrl;
   String? get detectedClipboardUrl => _detectedClipboardUrl;
@@ -59,6 +62,9 @@ class UniversalDownloaderViewModel extends ChangeNotifier {
 
   ExtractedMediaDetails? _currentMedia;
   ExtractedMediaDetails? get currentMedia => _currentMedia;
+
+  List<RecentExtractionRecord> _extractionHistory = const [];
+  List<RecentExtractionRecord> get extractionHistory => _extractionHistory;
 
   ExtractedMediaDetails? _pendingSharedMediaForPrompt;
   ExtractedMediaDetails? get pendingSharedMediaForPrompt =>
@@ -94,6 +100,29 @@ class UniversalDownloaderViewModel extends ChangeNotifier {
   ActiveDownloadProgress? get activeDownload => _activeDownload;
   String? get activeDownloadStreamId => _activeDownload?.streamId;
 
+  // Multi-download queue state
+  final List<QueuedDownloadTask> _downloadQueue = [];
+  final Map<String, Completer<bool>> _queueCompleters = {};
+  bool _isDrainingQueue = false;
+  String? _activeQueueTaskId;
+  bool _pauseCurrentTaskRequested = false;
+
+  List<QueuedDownloadTask> get downloadQueue =>
+      List.unmodifiable(_downloadQueue);
+
+  int get pendingQueueCount =>
+      _downloadQueue.where((t) => t.isActiveOrPending).length;
+
+  bool isStreamQueued(String streamId) => _downloadQueue.any(
+        (t) =>
+            t.stream.id == streamId &&
+            (t.status == QueuedTaskStatus.queued ||
+                t.status == QueuedTaskStatus.paused),
+      );
+
+  bool _isQueueingPlaylist = false;
+  bool get isQueueingPlaylist => _isQueueingPlaylist;
+
   SavedUniversalMediaRecord? _lastSavedRecord;
   SavedUniversalMediaRecord? get lastSavedRecord => _lastSavedRecord;
 
@@ -105,10 +134,47 @@ class UniversalDownloaderViewModel extends ChangeNotifier {
   String? errorForStream(String streamId) => _streamErrors[streamId];
 
   List<SavedUniversalMediaRecord> _savedRecords = const [];
-  List<SavedUniversalMediaRecord> get savedRecords => _savedRecords;
+  List<SavedUniversalMediaRecord> get savedRecords =>
+      _savedRecords.where((r) => !r.isVaulted).toList();
+  List<SavedUniversalMediaRecord> get allSavedRecordsIncludingVault =>
+      _savedRecords;
+  List<SavedUniversalMediaRecord> get vaultedRecords =>
+      _savedRecords.where((r) => r.isVaulted).toList();
+  int get vaultedRecordCount => _savedRecords.where((r) => r.isVaulted).length;
 
+  // Saved Library filtering, search, sorting, view mode, multi-select, and Vault
   MediaPlatform? _libraryFilterPlatform;
   MediaPlatform? get libraryFilterPlatform => _libraryFilterPlatform;
+
+  LibraryMediaTypeFilter _libraryMediaTypeFilter = LibraryMediaTypeFilter.all;
+  LibraryMediaTypeFilter get libraryMediaTypeFilter => _libraryMediaTypeFilter;
+
+  LibrarySortOrder _librarySortOrder = LibrarySortOrder.newest;
+  LibrarySortOrder get librarySortOrder => _librarySortOrder;
+
+  String _librarySearchQuery = '';
+  String get librarySearchQuery => _librarySearchQuery;
+
+  bool _isLibraryGridView = false;
+  bool get isLibraryGridView => _isLibraryGridView;
+
+  bool _isSelectionMode = false;
+  bool get isSelectionMode => _isSelectionMode;
+
+  final Set<String> _selectedRecordIds = {};
+  Set<String> get selectedRecordIds => Set.unmodifiable(_selectedRecordIds);
+
+  bool _isViewingVault = false;
+  bool get isViewingVault => _isViewingVault;
+
+  bool _isVaultUnlocked = false;
+  bool get isVaultUnlocked => _isVaultUnlocked;
+
+  bool _isProcessingMediaTool = false;
+  bool get isProcessingMediaTool => _isProcessingMediaTool;
+
+  String? _mediaToolStatus;
+  String? get mediaToolStatus => _mediaToolStatus;
 
   AppVersionInfo _appVersionInfo = AppVersionInfo.fallback;
   AppVersionInfo get appVersionInfo => _appVersionInfo;
@@ -148,10 +214,49 @@ class UniversalDownloaderViewModel extends ChangeNotifier {
       _savedRecords.any((r) => r.id.startsWith('${item.id}_'));
 
   List<SavedUniversalMediaRecord> get filteredSavedRecords {
-    if (_libraryFilterPlatform == null) return _savedRecords;
-    return _savedRecords
-        .where((r) => r.platform == _libraryFilterPlatform)
-        .toList();
+    final showVault = _isViewingVault && _isVaultUnlocked;
+    var list =
+        _savedRecords.where((r) => r.isVaulted == showVault).toList();
+
+    if (_libraryFilterPlatform != null) {
+      list = list.where((r) => r.platform == _libraryFilterPlatform).toList();
+    }
+
+    switch (_libraryMediaTypeFilter) {
+      case LibraryMediaTypeFilter.all:
+        break;
+      case LibraryMediaTypeFilter.videos:
+        list = list.where((r) => r.isVideo).toList();
+      case LibraryMediaTypeFilter.audio:
+        list = list.where((r) => r.isAudio).toList();
+      case LibraryMediaTypeFilter.photos:
+        list = list.where((r) => r.isImage).toList();
+      case LibraryMediaTypeFilter.favorites:
+        list = list.where((r) => r.isFavorite).toList();
+    }
+
+    final q = _librarySearchQuery.trim().toLowerCase();
+    if (q.isNotEmpty) {
+      list = list.where((r) {
+        return r.title.toLowerCase().contains(q) ||
+            r.author.toLowerCase().contains(q) ||
+            r.caption.toLowerCase().contains(q) ||
+            r.platform.displayName.toLowerCase().contains(q);
+      }).toList();
+    }
+
+    switch (_librarySortOrder) {
+      case LibrarySortOrder.newest:
+        list.sort((a, b) => b.savedAt.compareTo(a.savedAt));
+      case LibrarySortOrder.largest:
+        list.sort((a, b) => b.sizeBytes.compareTo(a.sizeBytes));
+      case LibrarySortOrder.titleAZ:
+        list.sort(
+          (a, b) => a.title.toLowerCase().compareTo(b.title.toLowerCase()),
+        );
+    }
+
+    return list;
   }
 
   bool get isBusyWithDownload =>
@@ -164,8 +269,16 @@ class UniversalDownloaderViewModel extends ChangeNotifier {
   Future<void> initialize({
     required void Function(String sharedUrl) onSharedLinkReceived,
   }) async {
-    _savedRecords = await _storage.loadSavedRecords();
-    _appVersionInfo = await _updateService.getCurrentVersionInfo();
+    final results = await Future.wait<Object>([
+      _storage.loadPreferences(),
+      _storage.loadSavedRecords(),
+      _storage.loadExtractionHistory(),
+      _updateService.getCurrentVersionInfo(),
+    ]);
+    _preferences = results[0] as StudioPreferences;
+    _savedRecords = results[1] as List<SavedUniversalMediaRecord>;
+    _extractionHistory = results[2] as List<RecentExtractionRecord>;
+    _appVersionInfo = results[3] as AppVersionInfo;
     notifyListeners();
 
     // Preload WhatsApp statuses automatically when already readable.
@@ -221,8 +334,10 @@ class UniversalDownloaderViewModel extends ChangeNotifier {
 
   Future<void> openSavedRecordById(String recordId) async {
     _savedRecords = await _storage.loadSavedRecords();
-    final match = _savedRecords.where((r) => r.id == recordId).firstOrNull ??
-        (_savedRecords.isNotEmpty ? _savedRecords.first : null);
+    final publicRecords = savedRecords;
+    final match =
+        publicRecords.where((r) => r.id == recordId).firstOrNull ??
+            (publicRecords.isNotEmpty ? publicRecords.first : null);
     if (match != null) {
       _pendingOpenSavedRecord = match;
       _openSavedRecordNonce++;
@@ -230,21 +345,82 @@ class UniversalDownloaderViewModel extends ChangeNotifier {
     }
   }
 
-  void toggleTheme() {
-    _isDarkMode = !_isDarkMode;
+  void _persistPrefs(StudioPreferences next) {
+    _preferences = next;
     notifyListeners();
+    unawaited(_storage.savePreferences(next));
+  }
+
+  void toggleTheme() {
+    _persistPrefs(_preferences.copyWith(isDarkMode: !_preferences.isDarkMode));
   }
 
   void setAutoDownloadOnShare(bool value) {
-    _autoDownloadOnShare = value;
-    notifyListeners();
+    _persistPrefs(_preferences.copyWith(autoDownloadOnShare: value));
   }
 
   void setAutoDetectClipboard(bool value) {
-    _autoDetectClipboard = value;
     if (!value) {
       _detectedClipboardUrl = null;
     }
+    _persistPrefs(_preferences.copyWith(autoDetectClipboard: value));
+  }
+
+  void setAutoSaveToGallery(bool value) {
+    _persistPrefs(_preferences.copyWith(autoSaveToGallery: value));
+  }
+
+  void setWifiOnlyDownloads(bool value) {
+    _persistPrefs(_preferences.copyWith(wifiOnlyDownloads: value));
+  }
+
+  void setPreferredQuality(AutoDownloadQuality quality) {
+    _persistPrefs(_preferences.copyWith(preferredQuality: quality));
+  }
+
+  void setVaultPin(String pin) {
+    final cleaned = pin.trim();
+    if (cleaned.length < 4) return;
+    _isVaultUnlocked = true;
+    _persistPrefs(_preferences.copyWith(vaultPin: cleaned));
+  }
+
+  void removeVaultPin() {
+    _isVaultUnlocked = false;
+    _isViewingVault = false;
+    _persistPrefs(_preferences.copyWith(clearVaultPin: true));
+  }
+
+  bool verifyAndUnlockVault(String pin) {
+    if (!_preferences.hasVaultPin) {
+      _isVaultUnlocked = true;
+      notifyListeners();
+      return true;
+    }
+    if (_preferences.vaultPin == pin.trim()) {
+      _isVaultUnlocked = true;
+      notifyListeners();
+      return true;
+    }
+    return false;
+  }
+
+  void lockVault() {
+    _isVaultUnlocked = false;
+    _isViewingVault = false;
+    _clearSelectionInternal();
+    notifyListeners();
+  }
+
+  void setViewingVault(bool viewing) {
+    if (viewing && _preferences.hasVaultPin && !_isVaultUnlocked) {
+      return;
+    }
+    if (viewing && !_preferences.hasVaultPin) {
+      _isVaultUnlocked = true;
+    }
+    _isViewingVault = viewing;
+    _clearSelectionInternal();
     notifyListeners();
   }
 
@@ -253,13 +429,68 @@ class UniversalDownloaderViewModel extends ChangeNotifier {
     notifyListeners();
   }
 
+  void setLibraryMediaTypeFilter(LibraryMediaTypeFilter filter) {
+    _libraryMediaTypeFilter = filter;
+    notifyListeners();
+  }
+
+  void setLibrarySortOrder(LibrarySortOrder order) {
+    _librarySortOrder = order;
+    notifyListeners();
+  }
+
+  void setLibrarySearchQuery(String query) {
+    _librarySearchQuery = query;
+    notifyListeners();
+  }
+
+  void toggleLibraryViewMode() {
+    _isLibraryGridView = !_isLibraryGridView;
+    notifyListeners();
+  }
+
+  void toggleSelectionMode([bool? enable]) {
+    final next = enable ?? !_isSelectionMode;
+    _isSelectionMode = next;
+    if (!next) {
+      _selectedRecordIds.clear();
+    }
+    notifyListeners();
+  }
+
+  void toggleRecordSelection(String recordId) {
+    if (!_isSelectionMode) {
+      _isSelectionMode = true;
+    }
+    if (!_selectedRecordIds.remove(recordId)) {
+      _selectedRecordIds.add(recordId);
+    }
+    if (_selectedRecordIds.isEmpty) {
+      _isSelectionMode = false;
+    }
+    notifyListeners();
+  }
+
+  void selectAllVisibleRecords() {
+    _isSelectionMode = true;
+    for (final rec in filteredSavedRecords) {
+      _selectedRecordIds.add(rec.id);
+    }
+    notifyListeners();
+  }
+
+  void _clearSelectionInternal() {
+    _isSelectionMode = false;
+    _selectedRecordIds.clear();
+  }
+
   void dismissClipboardBanner() {
     _detectedClipboardUrl = null;
     notifyListeners();
   }
 
   Future<void> checkClipboardForMediaUrl() async {
-    if (!_autoDetectClipboard) return;
+    if (!autoDetectClipboard) return;
     try {
       final data = await Clipboard.getData(Clipboard.kTextPlain);
       final text = data?.text?.trim() ?? '';
@@ -271,6 +502,43 @@ class UniversalDownloaderViewModel extends ChangeNotifier {
         notifyListeners();
       }
     } catch (_) {}
+  }
+
+  void _recordExtractionInHistory(ExtractedMediaDetails media) {
+    final cleanTitle =
+        UniversalExtractorService.sanitizeMetadataText(media.title);
+    final entry = RecentExtractionRecord(
+      id: media.id,
+      platform: media.platform,
+      sourceUrl: media.sourceUrl,
+      title: cleanTitle.isNotEmpty
+          ? cleanTitle
+          : '${media.platform.displayName} Media',
+      author: UniversalExtractorService.sanitizeAuthor(media.author),
+      thumbnailUrl: media.thumbnailUrl,
+      durationLabel: media.durationLabel,
+      streamCount: media.streams.length,
+      extractedAt: DateTime.now(),
+    );
+    final filtered = _extractionHistory
+        .where((e) => e.sourceUrl != media.sourceUrl)
+        .take(24)
+        .toList();
+    _extractionHistory = [entry, ...filtered];
+    unawaited(_storage.saveExtractionHistory(_extractionHistory));
+  }
+
+  Future<void> removeExtractionHistoryItem(String sourceUrl) async {
+    _extractionHistory =
+        _extractionHistory.where((e) => e.sourceUrl != sourceUrl).toList();
+    notifyListeners();
+    await _storage.saveExtractionHistory(_extractionHistory);
+  }
+
+  Future<void> clearExtractionHistory() async {
+    _extractionHistory = const [];
+    notifyListeners();
+    await _storage.saveExtractionHistory(const []);
   }
 
   /// Called automatically when another app shares a link to SP Video Downloader via the Android Share Sheet.
@@ -286,8 +554,12 @@ class UniversalDownloaderViewModel extends ChangeNotifier {
     await extractFromUrl(cleanUrl, detectedFromShare: true);
 
     if (_currentMedia != null && _currentMedia!.streams.isNotEmpty) {
-      if (_autoDownloadOnShare && _currentMedia!.videoStreams.isNotEmpty) {
-        await downloadStream(_currentMedia!.videoStreams.first);
+      if (autoDownloadOnShare) {
+        final target =
+            _currentMedia!.selectStreamForPreference(preferredQuality);
+        if (target != null) {
+          await downloadStream(target, forMedia: _currentMedia);
+        }
       } else {
         _pendingSharedMediaForPrompt = _currentMedia;
         _sharePromptNonce++;
@@ -337,6 +609,7 @@ class UniversalDownloaderViewModel extends ChangeNotifier {
           );
           if (gen != _extractGeneration) return;
           _currentMedia = media;
+          _recordExtractionInHistory(media);
           _statusMessage = detectedFromShare
               ? 'Auto-detected ${media.platform.displayName} link from Share! Found ${media.streams.length} stream(s).'
               : 'Detected ${media.platform.displayName} • ${media.streams.length} downloadable stream(s) ready.';
@@ -373,10 +646,289 @@ class UniversalDownloaderViewModel extends ChangeNotifier {
     } catch (_) {}
   }
 
-  Future<bool> downloadStream(MediaStreamOption stream) async {
-    final media = _currentMedia;
-    if (media == null || isBusyWithDownload) return false;
+  /// Downloads [stream] immediately if idle, or enqueues it into the Multi-Download Queue if another download is active.
+  Future<bool> downloadStream(
+    MediaStreamOption stream, {
+    ExtractedMediaDetails? forMedia,
+  }) async {
+    final media = forMedia ?? _currentMedia;
+    if (media == null) return false;
 
+    if (wifiOnlyDownloads) {
+      final onWifi = await _storage.isWifiConnected();
+      if (!onWifi) {
+        _streamErrors[stream.id] =
+            'Wi-Fi Only mode is active. Connect to Wi-Fi or disable Wi-Fi Only in Settings.';
+        notifyListeners();
+        return false;
+      }
+    }
+
+    if (isBusyWithDownload || _isDrainingQueue) {
+      return enqueueStreamDownload(stream, forMedia: media);
+    }
+
+    return _executeSingleDownload(media: media, stream: stream);
+  }
+
+  Future<bool> enqueueStreamDownload(
+    MediaStreamOption stream, {
+    ExtractedMediaDetails? forMedia,
+  }) {
+    final media = forMedia ?? _currentMedia;
+    if (media == null) return Future.value(false);
+
+    // Avoid duplicate queued entry for the exact same stream
+    final existingIdx = _downloadQueue.indexWhere(
+      (t) =>
+          t.media.id == media.id &&
+          t.stream.id == stream.id &&
+          (t.status == QueuedTaskStatus.queued ||
+              t.status == QueuedTaskStatus.downloading),
+    );
+    if (existingIdx >= 0) {
+      final existingId = _downloadQueue[existingIdx].taskId;
+      return _queueCompleters[existingId]?.future ?? Future.value(true);
+    }
+
+    final taskId = 'q_${++_queueTaskSeq}_${stream.id}';
+    final completer = Completer<bool>();
+    _queueCompleters[taskId] = completer;
+
+    _downloadQueue.add(
+      QueuedDownloadTask(
+        taskId: taskId,
+        media: media,
+        stream: stream,
+        status: QueuedTaskStatus.queued,
+        enqueuedAt: DateTime.now(),
+        totalBytes: stream.totalEstimatedSizeBytes,
+        stageLabel: 'Waiting in queue...',
+      ),
+    );
+    _streamErrors.remove(stream.id);
+    _statusMessage =
+        'Queued ${stream.qualityLabel} ($pendingQueueCount active/queued)';
+    notifyListeners();
+
+    unawaited(_drainDownloadQueue());
+    return completer.future;
+  }
+
+  /// Batch-queues all slides in a multi-slide Carousel post (Instagram, X/Twitter, Reddit, Bluesky).
+  Future<int> downloadAllCarouselSlides([ExtractedMediaDetails? forMedia]) async {
+    final media = forMedia ?? _currentMedia;
+    if (media == null) return 0;
+    final slides = media.carouselBatchStreams;
+    if (slides.isEmpty) return 0;
+
+    for (final slide in slides) {
+      unawaited(enqueueStreamDownload(slide, forMedia: media));
+    }
+    return slides.length;
+  }
+
+  /// Batch-extracts and queues selected videos (or audio tracks) from a YouTube Playlist.
+  Future<int> enqueuePlaylistEntries(
+    List<PlaylistVideoEntry> entries, {
+    bool audioOnly = false,
+  }) async {
+    if (entries.isEmpty || _isQueueingPlaylist) return 0;
+    _isQueueingPlaylist = true;
+    _statusMessage =
+        'Preparing ${entries.length} playlist item(s) for batch download...';
+    notifyListeners();
+
+    var queuedCount = 0;
+    try {
+      final allowAv1Mux = await _storage.supportsAv1Muxing();
+      for (final entry in entries) {
+        try {
+          final extracted = await _extractor.extractMedia(
+            entry.watchUrl,
+            allowAv1Mux: allowAv1Mux,
+          );
+          final targetStream = audioOnly
+              ? (extracted.audioStreams.firstOrNull ??
+                  extracted.highestQualityStream)
+              : extracted.selectStreamForPreference(preferredQuality);
+          if (targetStream != null) {
+            unawaited(
+              enqueueStreamDownload(targetStream, forMedia: extracted),
+            );
+            queuedCount++;
+          }
+        } catch (_) {}
+      }
+      _statusMessage = queuedCount > 0
+          ? 'Queued $queuedCount playlist item(s) for download!'
+          : 'Could not queue playlist items.';
+      return queuedCount;
+    } finally {
+      _isQueueingPlaylist = false;
+      notifyListeners();
+    }
+  }
+
+  Future<void> _drainDownloadQueue() async {
+    if (_isDrainingQueue) return;
+    _isDrainingQueue = true;
+
+    try {
+      while (true) {
+        if (isBusyWithDownload && _activeQueueTaskId == null) {
+          await Future<void>.delayed(const Duration(milliseconds: 120));
+          continue;
+        }
+
+        final nextIdx = _downloadQueue.indexWhere(
+          (t) => t.status == QueuedTaskStatus.queued,
+        );
+        if (nextIdx < 0) break;
+
+        final task = _downloadQueue[nextIdx];
+        _activeQueueTaskId = task.taskId;
+        _pauseCurrentTaskRequested = false;
+        _updateQueueTask(
+          task.taskId,
+          (t) => t.copyWith(
+            status: QueuedTaskStatus.downloading,
+            stageLabel: 'Starting download...',
+            clearError: true,
+          ),
+        );
+
+        final ok = await _executeSingleDownload(
+          media: task.media,
+          stream: task.stream,
+          queueTaskId: task.taskId,
+        );
+
+        final currentTask = _downloadQueue
+            .where((t) => t.taskId == task.taskId)
+            .firstOrNull;
+        if (currentTask != null &&
+            currentTask.status == QueuedTaskStatus.downloading) {
+          _updateQueueTask(
+            task.taskId,
+            (t) => t.copyWith(
+              status: ok ? QueuedTaskStatus.completed : QueuedTaskStatus.failed,
+              stageLabel: ok ? 'Saved!' : (t.errorMessage ?? 'Failed'),
+              errorMessage: ok ? null : (_streamErrors[task.stream.id] ?? 'Failed'),
+            ),
+          );
+        }
+
+        final currentAfter = _downloadQueue
+            .where((t) => t.taskId == task.taskId)
+            .firstOrNull;
+        if (currentAfter?.status != QueuedTaskStatus.paused) {
+          final completer = _queueCompleters.remove(task.taskId);
+          if (completer != null && !completer.isCompleted) {
+            completer.complete(ok);
+          }
+        }
+        _activeQueueTaskId = null;
+      }
+    } finally {
+      _isDrainingQueue = false;
+      _activeQueueTaskId = null;
+      notifyListeners();
+    }
+  }
+
+  void _updateQueueTask(
+    String taskId,
+    QueuedDownloadTask Function(QueuedDownloadTask current) updater,
+  ) {
+    final idx = _downloadQueue.indexWhere((t) => t.taskId == taskId);
+    if (idx < 0) return;
+    _downloadQueue[idx] = updater(_downloadQueue[idx]);
+    notifyListeners();
+  }
+
+  void pauseQueuedTask(String taskId) {
+    final idx = _downloadQueue.indexWhere((t) => t.taskId == taskId);
+    if (idx < 0) return;
+    final task = _downloadQueue[idx];
+    if (task.status == QueuedTaskStatus.queued) {
+      _downloadQueue[idx] = task.copyWith(
+        status: QueuedTaskStatus.paused,
+        stageLabel: 'Paused',
+      );
+      notifyListeners();
+    } else if (task.status == QueuedTaskStatus.downloading &&
+        _activeQueueTaskId == taskId) {
+      _pauseCurrentTaskRequested = true;
+      _downloadQueue[idx] = task.copyWith(
+        status: QueuedTaskStatus.paused,
+        stageLabel: 'Paused',
+      );
+      _cancelActiveTransferOnly();
+      notifyListeners();
+    }
+  }
+
+  void resumeQueuedTask(String taskId) {
+    final idx = _downloadQueue.indexWhere((t) => t.taskId == taskId);
+    if (idx < 0) return;
+    final task = _downloadQueue[idx];
+    if (task.status == QueuedTaskStatus.paused ||
+        task.status == QueuedTaskStatus.failed) {
+      _downloadQueue[idx] = task.copyWith(
+        status: QueuedTaskStatus.queued,
+        receivedBytes: 0,
+        stageLabel: 'Waiting in queue...',
+        clearError: true,
+      );
+      notifyListeners();
+      unawaited(_drainDownloadQueue());
+    }
+  }
+
+  void removeQueuedTask(String taskId) {
+    final idx = _downloadQueue.indexWhere((t) => t.taskId == taskId);
+    if (idx < 0) return;
+    final task = _downloadQueue[idx];
+    if (task.status == QueuedTaskStatus.downloading &&
+        _activeQueueTaskId == taskId) {
+      _cancelActiveTransferOnly();
+    }
+    _downloadQueue.removeAt(idx);
+    final completer = _queueCompleters.remove(taskId);
+    if (completer != null && !completer.isCompleted) {
+      completer.complete(false);
+    }
+    notifyListeners();
+  }
+
+  void clearFinishedQueueTasks() {
+    _downloadQueue.removeWhere(
+      (t) =>
+          t.status == QueuedTaskStatus.completed ||
+          t.status == QueuedTaskStatus.cancelled ||
+          t.status == QueuedTaskStatus.failed,
+    );
+    notifyListeners();
+  }
+
+  void _cancelActiveTransferOnly() {
+    _downloadGeneration++;
+    _extractor.cancelActiveOperations();
+    _storage.cancelNativeBackgroundDownload();
+    final pendingBg = _activeBgDownloadCompleter;
+    _activeBgDownloadCompleter = null;
+    if (pendingBg != null && !pendingBg.isCompleted) {
+      pendingBg.complete(false);
+    }
+    _activeDownload = null;
+  }
+
+  Future<bool> _executeSingleDownload({
+    required ExtractedMediaDetails media,
+    required MediaStreamOption stream,
+    String? queueTaskId,
+  }) async {
     final dlGen = ++_downloadGeneration;
     _errorMessage = null;
     _statusMessage = null;
@@ -398,12 +950,13 @@ class UniversalDownloaderViewModel extends ChangeNotifier {
         final started = await _storage.startNativeBackgroundDownload(
           media: media,
           stream: stream,
+          saveToGallery: autoSaveToGallery,
         );
         if (started) {
           return await completer.future;
         }
       } catch (_) {
-        // Fall through to in-isolate download if foreground service launch fails.
+        // Fall through to in-isolate download if background worker launch fails.
       } finally {
         if (identical(_activeBgDownloadCompleter, completer)) {
           _activeBgDownloadCompleter = null;
@@ -414,6 +967,20 @@ class UniversalDownloaderViewModel extends ChangeNotifier {
     File? tempFile;
     File? tempVideoFile;
     File? tempAudioFile;
+
+    void syncQueueProgress() {
+      if (queueTaskId == null || _activeDownload == null) return;
+      final dl = _activeDownload!;
+      final idx = _downloadQueue.indexWhere((t) => t.taskId == queueTaskId);
+      if (idx >= 0 &&
+          _downloadQueue[idx].status == QueuedTaskStatus.downloading) {
+        _downloadQueue[idx] = _downloadQueue[idx].copyWith(
+          receivedBytes: dl.receivedBytes,
+          totalBytes: dl.totalBytes,
+          stageLabel: dl.stageLabel,
+        );
+      }
+    }
 
     try {
       final workDir = await _storage.getTempWorkDirectory();
@@ -452,6 +1019,7 @@ class UniversalDownloaderViewModel extends ChangeNotifier {
               totalBytes: effectiveTotal,
               stagePrefix: 'Video',
             );
+            syncQueueProgress();
             notifyListeners();
           },
         );
@@ -480,6 +1048,7 @@ class UniversalDownloaderViewModel extends ChangeNotifier {
               totalBytes: effectiveTotal,
               stagePrefix: 'Audio',
             );
+            syncQueueProgress();
             notifyListeners();
           },
         );
@@ -493,6 +1062,7 @@ class UniversalDownloaderViewModel extends ChangeNotifier {
           streamLabel: '${stream.label} (${stream.qualityLabel})',
           phase: DownloadPhase.merging,
         );
+        syncQueueProgress();
         notifyListeners();
 
         final muxedOk = await _storage.muxVideoAndAudio(
@@ -528,6 +1098,7 @@ class UniversalDownloaderViewModel extends ChangeNotifier {
               receivedBytes: received,
               totalBytes: total,
             );
+            syncQueueProgress();
             notifyListeners();
           },
         );
@@ -542,12 +1113,14 @@ class UniversalDownloaderViewModel extends ChangeNotifier {
         streamLabel: '${stream.label} (${stream.qualityLabel})',
         phase: DownloadPhase.saving,
       );
+      syncQueueProgress();
       notifyListeners();
 
       final saved = await _storage.persistDownloadedFile(
         tempFile: tempFile,
         media: media,
         stream: stream,
+        saveToGallery: autoSaveToGallery,
       );
       _savedRecords = await _storage.loadSavedRecords();
       _lastSavedRecord = saved;
@@ -562,7 +1135,9 @@ class UniversalDownloaderViewModel extends ChangeNotifier {
       _activeDownload = null;
       _safeDeleteTempFile(tempFile);
       if (e is UniversalDownloadCancelledException) {
-        _statusMessage = 'Download cancelled.';
+        _statusMessage = _pauseCurrentTaskRequested
+            ? 'Download paused.'
+            : 'Download cancelled.';
       } else {
         _streamErrors[stream.id] = 'Download failed: $e';
       }
@@ -576,15 +1151,20 @@ class UniversalDownloaderViewModel extends ChangeNotifier {
 
   void cancelActiveOperation() {
     _extractGeneration++;
-    _downloadGeneration++;
-    _extractor.cancelActiveOperations();
-    _storage.cancelNativeBackgroundDownload();
-    final pendingBg = _activeBgDownloadCompleter;
-    _activeBgDownloadCompleter = null;
-    if (pendingBg != null && !pendingBg.isCompleted) {
-      pendingBg.complete(false);
+    _pauseCurrentTaskRequested = false;
+    _cancelActiveTransferOnly();
+    for (var i = 0; i < _downloadQueue.length; i++) {
+      final t = _downloadQueue[i];
+      if (t.status == QueuedTaskStatus.queued ||
+          t.status == QueuedTaskStatus.downloading) {
+        _downloadQueue[i] = t.copyWith(
+          status: QueuedTaskStatus.cancelled,
+          stageLabel: 'Cancelled',
+        );
+        final c = _queueCompleters.remove(t.taskId);
+        if (c != null && !c.isCompleted) c.complete(false);
+      }
     }
-    _activeDownload = null;
     _isExtracting = false;
     _statusMessage = 'Cancelled active operation.';
     notifyListeners();
@@ -616,6 +1196,17 @@ class UniversalDownloaderViewModel extends ChangeNotifier {
         totalBytes: (event['totalBytes'] as num?)?.toInt() ?? 0,
         stagePrefix: event['stagePrefix'] as String?,
       );
+      if (_activeQueueTaskId != null && _activeDownload != null) {
+        final dl = _activeDownload!;
+        _updateQueueTask(
+          _activeQueueTaskId!,
+          (t) => t.copyWith(
+            receivedBytes: dl.receivedBytes,
+            totalBytes: dl.totalBytes,
+            stageLabel: dl.stageLabel,
+          ),
+        );
+      }
       notifyListeners();
     }
   }
@@ -668,7 +1259,8 @@ class UniversalDownloaderViewModel extends ChangeNotifier {
 
     if (phaseStr == 'cancelled') {
       _activeDownload = null;
-      _statusMessage = 'Download cancelled.';
+      _statusMessage =
+          _pauseCurrentTaskRequested ? 'Download paused.' : 'Download cancelled.';
       final completer = _activeBgDownloadCompleter;
       _activeBgDownloadCompleter = null;
       if (completer != null && !completer.isCompleted) {
@@ -705,12 +1297,149 @@ class UniversalDownloaderViewModel extends ChangeNotifier {
     );
   }
 
+  Future<void> shareSelectedRecords() async {
+    if (_selectedRecordIds.isEmpty) return;
+    final selected = _savedRecords
+        .where((r) => _selectedRecordIds.contains(r.id))
+        .toList();
+    _clearSelectionInternal();
+    notifyListeners();
+    await _storage.shareMultipleRecords(selected);
+  }
+
   Future<void> deleteRecord(SavedUniversalMediaRecord record) async {
     _savedRecords = await _storage.deleteRecord(record);
+    _selectedRecordIds.remove(record.id);
     if (_lastSavedRecord?.id == record.id) {
       _lastSavedRecord = null;
     }
     notifyListeners();
+  }
+
+  Future<int> deleteSelectedRecords() async {
+    if (_selectedRecordIds.isEmpty) return 0;
+    final ids = Set<String>.from(_selectedRecordIds);
+    _savedRecords = await _storage.deleteRecordsBatch(ids);
+    if (_lastSavedRecord != null && ids.contains(_lastSavedRecord!.id)) {
+      _lastSavedRecord = null;
+    }
+    _clearSelectionInternal();
+    notifyListeners();
+    return ids.length;
+  }
+
+  Future<void> toggleFavorite(SavedUniversalMediaRecord record) async {
+    _savedRecords = await _storage.toggleRecordFavorite(record.id);
+    notifyListeners();
+  }
+
+  Future<void> renameSavedRecord(
+    SavedUniversalMediaRecord record,
+    String newTitle,
+  ) async {
+    _savedRecords = await _storage.renameRecord(record.id, newTitle);
+    notifyListeners();
+  }
+
+  Future<void> moveRecordVaultState(
+    SavedUniversalMediaRecord record, {
+    required bool toVault,
+  }) async {
+    _savedRecords = await _storage.setRecordsVaulted(
+      {record.id},
+      toVault: toVault,
+    );
+    notifyListeners();
+  }
+
+  Future<int> moveSelectedRecordsVaultState({required bool toVault}) async {
+    if (_selectedRecordIds.isEmpty) return 0;
+    final ids = Set<String>.from(_selectedRecordIds);
+    _savedRecords = await _storage.setRecordsVaulted(ids, toVault: toVault);
+    _clearSelectionInternal();
+    notifyListeners();
+    return ids.length;
+  }
+
+  Future<SavedUniversalMediaRecord?> extractAudioFromVideoRecord(
+    SavedUniversalMediaRecord videoRecord,
+  ) async {
+    if (_isProcessingMediaTool) return null;
+    _isProcessingMediaTool = true;
+    _mediaToolStatus = 'Extracting lossless M4A audio...';
+    notifyListeners();
+
+    try {
+      final created = await _storage.extractAudioFromSavedVideo(videoRecord);
+      if (created != null) {
+        _savedRecords = await _storage.loadSavedRecords();
+        _lastSavedRecord = created;
+      }
+      return created;
+    } finally {
+      _isProcessingMediaTool = false;
+      _mediaToolStatus = null;
+      notifyListeners();
+    }
+  }
+
+  Future<SavedUniversalMediaRecord?> trimVideoRecord(
+    SavedUniversalMediaRecord videoRecord, {
+    required int startMs,
+    required int endMs,
+  }) async {
+    if (_isProcessingMediaTool) return null;
+    _isProcessingMediaTool = true;
+    _mediaToolStatus = 'Trimming lossless video clip...';
+    notifyListeners();
+
+    try {
+      final created = await _storage.trimSavedVideoClip(
+        videoRecord,
+        startMs: startMs,
+        endMs: endMs,
+        saveToGallery: autoSaveToGallery,
+      );
+      if (created != null) {
+        _savedRecords = await _storage.loadSavedRecords();
+        _lastSavedRecord = created;
+      }
+      return created;
+    } finally {
+      _isProcessingMediaTool = false;
+      _mediaToolStatus = null;
+      notifyListeners();
+    }
+  }
+
+  Future<List<SavedUniversalMediaRecord>> splitVideoForWhatsApp(
+    SavedUniversalMediaRecord videoRecord,
+  ) async {
+    if (_isProcessingMediaTool) return const [];
+    _isProcessingMediaTool = true;
+    _mediaToolStatus = 'Splitting into 30s WhatsApp Status clips...';
+    notifyListeners();
+
+    try {
+      final clips = await _storage.splitVideoForWhatsAppStatus(
+        videoRecord,
+        segmentSeconds: 30,
+        saveToGallery: autoSaveToGallery,
+      );
+      if (clips.isNotEmpty) {
+        _savedRecords = await _storage.loadSavedRecords();
+        _lastSavedRecord = clips.first;
+      }
+      return clips;
+    } finally {
+      _isProcessingMediaTool = false;
+      _mediaToolStatus = null;
+      notifyListeners();
+    }
+  }
+
+  Future<bool> enterPictureInPictureMode() {
+    return _storage.enterPictureInPicture();
   }
 
   Future<void> openDownloadsFolder() async {

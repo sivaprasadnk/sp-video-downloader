@@ -287,6 +287,212 @@ object NativeMediaProcessor {
         }
     }
 
+    fun getVideoDurationMs(videoPath: String): Long {
+        val retriever = MediaMetadataRetriever()
+        return try {
+            retriever.setDataSource(videoPath)
+            retriever.extractMetadata(MediaMetadataRetriever.METADATA_KEY_DURATION)
+                ?.toLongOrNull() ?: 0L
+        } catch (_: Exception) {
+            0L
+        } finally {
+            try {
+                retriever.release()
+            } catch (_: Exception) {
+            }
+        }
+    }
+
+    fun extractAudioFromVideo(
+        videoPath: String,
+        outputPath: String,
+    ) {
+        val outFile = File(outputPath)
+        outFile.parentFile?.mkdirs()
+        if (outFile.exists()) outFile.delete()
+
+        val extractor = MediaExtractor()
+        var muxer: MediaMuxer? = null
+        var muxerStarted = false
+
+        try {
+            extractor.setDataSource(videoPath)
+            var audioFormat: MediaFormat? = null
+            for (i in 0 until extractor.trackCount) {
+                val fmt = extractor.getTrackFormat(i)
+                val mime = fmt.getString(MediaFormat.KEY_MIME) ?: ""
+                if (mime.startsWith("audio/")) {
+                    extractor.selectTrack(i)
+                    audioFormat = fmt
+                    break
+                }
+            }
+            if (audioFormat == null) {
+                throw IllegalStateException("This video does not contain an audio track.")
+            }
+
+            muxer = MediaMuxer(outputPath, MediaMuxer.OutputFormat.MUXER_OUTPUT_MPEG_4)
+            val audioTrackIdx = muxer.addTrack(audioFormat)
+            muxer.start()
+            muxerStarted = true
+
+            var maxInputSize = 512 * 1024
+            if (audioFormat.containsKey(MediaFormat.KEY_MAX_INPUT_SIZE)) {
+                val reported = audioFormat.getInteger(MediaFormat.KEY_MAX_INPUT_SIZE)
+                if (reported > maxInputSize) maxInputSize = reported
+            }
+
+            val buffer = ByteBuffer.allocateDirect(maxInputSize)
+            val bufferInfo = MediaCodec.BufferInfo()
+            var lastPtsUs = -1L
+
+            while (true) {
+                buffer.clear()
+                val sampleSize = extractor.readSampleData(buffer, 0)
+                if (sampleSize < 0) break
+                val pts = extractor.sampleTime
+                if (pts < 0) break
+                if (pts <= lastPtsUs) {
+                    extractor.advance()
+                    continue
+                }
+                lastPtsUs = pts
+                bufferInfo.offset = 0
+                bufferInfo.size = sampleSize
+                bufferInfo.presentationTimeUs = pts
+                bufferInfo.flags = if ((extractor.sampleFlags and MediaExtractor.SAMPLE_FLAG_SYNC) != 0) {
+                    MediaCodec.BUFFER_FLAG_KEY_FRAME
+                } else {
+                    0
+                }
+                muxer.writeSampleData(audioTrackIdx, buffer, bufferInfo)
+                extractor.advance()
+            }
+
+            muxer.stop()
+            muxerStarted = false
+        } finally {
+            try {
+                extractor.release()
+            } catch (_: Exception) {
+            }
+            try {
+                if (muxerStarted) muxer?.stop()
+            } catch (_: Exception) {
+            }
+            try {
+                muxer?.release()
+            } catch (_: Exception) {
+            }
+        }
+    }
+
+    fun trimVideoClip(
+        videoPath: String,
+        outputPath: String,
+        startMs: Long,
+        endMs: Long,
+        container: String,
+    ) {
+        val outFile = File(outputPath)
+        outFile.parentFile?.mkdirs()
+        if (outFile.exists()) outFile.delete()
+
+        val startUs = (startMs.coerceAtLeast(0L)) * 1000L
+        val endUs = (endMs.coerceAtLeast(startMs + 500L)) * 1000L
+
+        val extractor = MediaExtractor()
+        var muxer: MediaMuxer? = null
+        var muxerStarted = false
+
+        try {
+            extractor.setDataSource(videoPath)
+            val outputFormat = if (container.lowercase().contains("webm")) {
+                MediaMuxer.OutputFormat.MUXER_OUTPUT_WEBM
+            } else {
+                MediaMuxer.OutputFormat.MUXER_OUTPUT_MPEG_4
+            }
+            muxer = MediaMuxer(outputPath, outputFormat)
+
+            val indexMap = HashMap<Int, Int>()
+            var maxBufferSize = 2 * 1024 * 1024
+
+            for (i in 0 until extractor.trackCount) {
+                val fmt = extractor.getTrackFormat(i)
+                val mime = fmt.getString(MediaFormat.KEY_MIME) ?: ""
+                if (mime.startsWith("video/") || mime.startsWith("audio/")) {
+                    extractor.selectTrack(i)
+                    val dstIdx = muxer.addTrack(fmt)
+                    indexMap[i] = dstIdx
+                    if (fmt.containsKey(MediaFormat.KEY_MAX_INPUT_SIZE)) {
+                        val sz = fmt.getInteger(MediaFormat.KEY_MAX_INPUT_SIZE)
+                        if (sz > maxBufferSize) maxBufferSize = sz
+                    }
+                }
+            }
+            if (indexMap.isEmpty()) {
+                throw IllegalStateException("No playable tracks found in video.")
+            }
+
+            if (startUs > 0L) {
+                extractor.seekTo(startUs, MediaExtractor.SEEK_TO_CLOSEST_SYNC)
+            }
+
+            muxer.start()
+            muxerStarted = true
+
+            val buffer = ByteBuffer.allocateDirect(maxBufferSize)
+            val bufferInfo = MediaCodec.BufferInfo()
+            var basePtsUs = -1L
+
+            while (true) {
+                val trackIndex = extractor.sampleTrackIndex
+                if (trackIndex < 0) break
+                val dstTrack = indexMap[trackIndex]
+                if (dstTrack == null) {
+                    extractor.advance()
+                    continue
+                }
+                buffer.clear()
+                val sampleSize = extractor.readSampleData(buffer, 0)
+                if (sampleSize < 0) break
+                val sampleTimeUs = extractor.sampleTime
+                if (sampleTimeUs < 0 || sampleTimeUs > endUs) break
+
+                if (basePtsUs < 0L) {
+                    basePtsUs = sampleTimeUs
+                }
+                val normalizedPts = (sampleTimeUs - basePtsUs).coerceAtLeast(0L)
+                bufferInfo.offset = 0
+                bufferInfo.size = sampleSize
+                bufferInfo.presentationTimeUs = normalizedPts
+                bufferInfo.flags = if ((extractor.sampleFlags and MediaExtractor.SAMPLE_FLAG_SYNC) != 0) {
+                    MediaCodec.BUFFER_FLAG_KEY_FRAME
+                } else {
+                    0
+                }
+                muxer.writeSampleData(dstTrack, buffer, bufferInfo)
+                extractor.advance()
+            }
+
+            muxer.stop()
+            muxerStarted = false
+        } finally {
+            try {
+                extractor.release()
+            } catch (_: Exception) {
+            }
+            try {
+                if (muxerStarted) muxer?.stop()
+            } catch (_: Exception) {
+            }
+            try {
+                muxer?.release()
+            } catch (_: Exception) {
+            }
+        }
+    }
+
     fun saveMediaToGallery(
         context: Context,
         filePath: String,
@@ -445,6 +651,8 @@ object NativeMediaProcessor {
         "jpg", "jpeg" -> "image/jpeg"
         "png" -> "image/png"
         "webp" -> "image/webp"
+        "vtt" -> "text/vtt"
+        "srt" -> "application/x-subrip"
         else -> "application/octet-stream"
     }
 }

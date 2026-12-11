@@ -13,6 +13,7 @@ class StudioNavigationDrawer extends StatelessWidget {
     required this.onOpenSettings,
     required this.onCheckForUpdates,
     this.onOpenWhatsAppStatus,
+    this.onOpenVault,
     this.onRateApp,
   });
 
@@ -22,6 +23,7 @@ class StudioNavigationDrawer extends StatelessWidget {
   final VoidCallback onOpenSettings;
   final VoidCallback onCheckForUpdates;
   final VoidCallback? onOpenWhatsAppStatus;
+  final VoidCallback? onOpenVault;
   final VoidCallback? onRateApp;
 
   @override
@@ -92,9 +94,11 @@ class StudioNavigationDrawer extends StatelessWidget {
 
             // Menu Items
             Expanded(
-              child: ListView(
+              child: SingleChildScrollView(
                 padding: const EdgeInsets.fromLTRB(12, 14, 12, 14),
-                children: [
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.stretch,
+                  children: [
                   _DrawerSectionHeader(title: 'WORKSPACE', palette: palette),
                   const SizedBox(height: 6),
                   _DrawerMenuTile(
@@ -104,6 +108,26 @@ class StudioNavigationDrawer extends StatelessWidget {
                     iconColor: palette.primary,
                     title: 'Detect & Download',
                     isSelected: selectedTabIndex == 0,
+                    trailing: viewModel.pendingQueueCount > 0
+                        ? Container(
+                            padding: const EdgeInsets.symmetric(
+                              horizontal: 7,
+                              vertical: 2,
+                            ),
+                            decoration: BoxDecoration(
+                              color: palette.primary,
+                              borderRadius: BorderRadius.circular(999),
+                            ),
+                            child: Text(
+                              '${viewModel.pendingQueueCount} Q',
+                              style: const TextStyle(
+                                color: Colors.white,
+                                fontSize: 10.5,
+                                fontWeight: FontWeight.w900,
+                              ),
+                            ),
+                          )
+                        : null,
                     onTap: () {
                       Navigator.of(context).pop();
                       onSelectTab(0);
@@ -116,7 +140,8 @@ class StudioNavigationDrawer extends StatelessWidget {
                     icon: Icons.video_library_rounded,
                     iconColor: palette.secondary,
                     title: 'Saved Library',
-                    isSelected: selectedTabIndex == 1,
+                    isSelected:
+                        selectedTabIndex == 1 && !viewModel.isViewingVault,
                     trailing: viewModel.savedRecords.isNotEmpty
                         ? Container(
                             padding: const EdgeInsets.symmetric(
@@ -139,7 +164,56 @@ class StudioNavigationDrawer extends StatelessWidget {
                         : null,
                     onTap: () {
                       Navigator.of(context).pop();
+                      viewModel.setViewingVault(false);
                       onSelectTab(1);
+                    },
+                  ),
+                  const SizedBox(height: 6),
+                  _DrawerMenuTile(
+                    key: const ValueKey('drawer_vault_tile'),
+                    palette: palette,
+                    icon: Icons.lock_rounded,
+                    iconColor: palette.amber,
+                    title: 'Private Vault',
+                    subtitle: viewModel.hasVaultPin
+                        ? 'PIN-locked hidden media folder'
+                        : 'Hide downloads behind a 4-digit PIN',
+                    isSelected:
+                        selectedTabIndex == 1 && viewModel.isViewingVault,
+                    trailing: Row(
+                      mainAxisSize: MainAxisSize.min,
+                      children: [
+                        if (viewModel.vaultedRecordCount > 0) ...[
+                          Container(
+                            padding: const EdgeInsets.symmetric(
+                              horizontal: 7,
+                              vertical: 2,
+                            ),
+                            decoration: BoxDecoration(
+                              color: palette.amber,
+                              borderRadius: BorderRadius.circular(999),
+                            ),
+                            child: Text(
+                              '${viewModel.vaultedRecordCount}',
+                              style: const TextStyle(
+                                color: Colors.black,
+                                fontSize: 10.5,
+                                fontWeight: FontWeight.w900,
+                              ),
+                            ),
+                          ),
+                          const SizedBox(width: 4),
+                        ],
+                        Icon(
+                          Icons.chevron_right_rounded,
+                          size: 18,
+                          color: palette.textMuted,
+                        ),
+                      ],
+                    ),
+                    onTap: () {
+                      Navigator.of(context).pop();
+                      onOpenVault?.call();
                     },
                   ),
                   const SizedBox(height: 6),
@@ -197,31 +271,31 @@ class StudioNavigationDrawer extends StatelessWidget {
                     palette: palette,
                   ),
                   const SizedBox(height: 6),
-                  // _DrawerMenuTile(
-                  //   key: const ValueKey('drawer_settings_tile'),
-                  //   palette: palette,
-                  //   icon: Icons.tune_rounded,
-                  //   iconColor: palette.primary,
-                  //   title: 'Share & Auto-Detect Settings',
-                  //   subtitle: 'Auto-download, clipboard & storage',
-                  //   onTap: () {
-                  //     Navigator.of(context).pop();
-                  //     onOpenSettings();
-                  //   },
-                  // ),
-                  // const SizedBox(height: 6),
-                  // _DrawerMenuTile(
-                  //   key: const ValueKey('drawer_folder_tile'),
-                  //   palette: palette,
-                  //   icon: Icons.folder_open_rounded,
-                  //   iconColor: palette.cyan,
-                  //   title: 'Open Device Downloads',
-                  //   subtitle: 'Download/SP Video Downloader',
-                  //   onTap: () {
-                  //     Navigator.of(context).pop();
-                  //     viewModel.openDownloadsFolder();
-                  //   },
-                  // ),
+                  _DrawerMenuTile(
+                    key: const ValueKey('drawer_settings_tile'),
+                    palette: palette,
+                    icon: Icons.tune_rounded,
+                    iconColor: palette.primary,
+                    title: 'Share & Auto-Detect Settings',
+                    subtitle: 'Quality, Wi-Fi only, Vault PIN & storage',
+                    onTap: () {
+                      Navigator.of(context).pop();
+                      onOpenSettings();
+                    },
+                  ),
+                  const SizedBox(height: 6),
+                  _DrawerMenuTile(
+                    key: const ValueKey('drawer_folder_tile'),
+                    palette: palette,
+                    icon: Icons.folder_open_rounded,
+                    iconColor: palette.cyan,
+                    title: 'Open Device Downloads',
+                    subtitle: 'Download/SP Video Downloader',
+                    onTap: () {
+                      Navigator.of(context).pop();
+                      viewModel.openDownloadsFolder();
+                    },
+                  ),
                   const SizedBox(height: 6),
                   _DrawerMenuTile(
                     key: const ValueKey('drawer_theme_tile'),
@@ -301,6 +375,7 @@ class StudioNavigationDrawer extends StatelessWidget {
                     },
                   ),
                 ],
+                ),
               ),
             ),
 
@@ -342,8 +417,6 @@ class StudioNavigationDrawer extends StatelessWidget {
                       ],
                     ),
                   ),
-                  const SizedBox(width: 8),
-                  
                 ],
               ),
             ),

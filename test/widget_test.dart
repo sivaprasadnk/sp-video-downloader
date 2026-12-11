@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
 
@@ -59,12 +60,144 @@ class _FakeUniversalStorageService extends UniversalStorageService {
   final List<String> generatedThumbRequests = [];
   final List<WhatsAppStatusMediaItem> savedWhatsAppItems = [];
   final List<WhatsAppStatusMediaItem> sharedWhatsAppItems = [];
+  StudioPreferences persistedPrefs = const StudioPreferences();
+  List<RecentExtractionRecord> persistedHistory = [];
+  bool fakeIsWifiConnected = true;
 
   @override
   Future<Directory> getTempWorkDirectory() async => Directory.systemTemp;
 
   @override
-  Future<List<SavedUniversalMediaRecord>> loadSavedRecords() async => _records;
+  Future<StudioPreferences> loadPreferences() async => persistedPrefs;
+
+  @override
+  Future<void> savePreferences(StudioPreferences prefs) async {
+    persistedPrefs = prefs;
+  }
+
+  @override
+  Future<List<RecentExtractionRecord>> loadExtractionHistory() async =>
+      List.of(persistedHistory);
+
+  @override
+  Future<void> saveExtractionHistory(
+    List<RecentExtractionRecord> history,
+  ) async {
+    persistedHistory = List.of(history);
+  }
+
+  @override
+  Future<bool> isWifiConnected() async => fakeIsWifiConnected;
+
+  @override
+  Future<List<SavedUniversalMediaRecord>> loadSavedRecords() async =>
+      List.of(_records);
+
+  @override
+  Future<List<SavedUniversalMediaRecord>> deleteRecordsBatch(
+    Set<String> recordIds,
+  ) async {
+    _records.removeWhere((r) => recordIds.contains(r.id));
+    return List.of(_records);
+  }
+
+  @override
+  Future<List<SavedUniversalMediaRecord>> toggleRecordFavorite(
+    String recordId,
+  ) async {
+    for (var i = 0; i < _records.length; i++) {
+      if (_records[i].id == recordId) {
+        _records[i] = _records[i].copyWith(isFavorite: !_records[i].isFavorite);
+      }
+    }
+    return List.of(_records);
+  }
+
+  @override
+  Future<List<SavedUniversalMediaRecord>> renameRecord(
+    String recordId,
+    String newTitle,
+  ) async {
+    for (var i = 0; i < _records.length; i++) {
+      if (_records[i].id == recordId) {
+        _records[i] = _records[i].copyWith(title: newTitle.trim());
+      }
+    }
+    return List.of(_records);
+  }
+
+  @override
+  Future<List<SavedUniversalMediaRecord>> setRecordsVaulted(
+    Set<String> recordIds, {
+    required bool toVault,
+  }) async {
+    for (var i = 0; i < _records.length; i++) {
+      if (recordIds.contains(_records[i].id)) {
+        _records[i] = _records[i].copyWith(
+          isVaulted: toVault,
+          savedToGallery: toVault ? false : _records[i].savedToGallery,
+        );
+      }
+    }
+    return List.of(_records);
+  }
+
+  @override
+  Future<SavedUniversalMediaRecord?> extractAudioFromSavedVideo(
+    SavedUniversalMediaRecord videoRecord,
+  ) async {
+    final created = SavedUniversalMediaRecord(
+      id: '${videoRecord.id}_aud',
+      platform: videoRecord.platform,
+      title: '${videoRecord.title} (Audio)',
+      author: videoRecord.author,
+      qualityLabel: 'Extracted HQ M4A',
+      container: 'M4A',
+      filePath: '${videoRecord.filePath}.m4a',
+      thumbnailUrl: videoRecord.thumbnailUrl,
+      savedAt: DateTime(2026, 12, 10),
+      sizeBytes: 512000,
+      savedToGallery: false,
+      sourceUrl: videoRecord.sourceUrl,
+      caption: videoRecord.caption,
+      isVaulted: videoRecord.isVaulted,
+    );
+    _records.insert(0, created);
+    return created;
+  }
+
+  @override
+  Future<SavedUniversalMediaRecord?> trimSavedVideoClip(
+    SavedUniversalMediaRecord videoRecord, {
+    required int startMs,
+    required int endMs,
+    String? clipSuffix,
+    bool saveToGallery = true,
+  }) async {
+    final durSec = ((endMs - startMs) / 1000).round();
+    final suffix = clipSuffix ?? 'Clip ${durSec}s';
+    final created = SavedUniversalMediaRecord(
+      id: '${videoRecord.id}_trim_${startMs}_$endMs',
+      platform: videoRecord.platform,
+      title: '${videoRecord.title} ($suffix)',
+      author: videoRecord.author,
+      qualityLabel: '$suffix • ${videoRecord.container}',
+      container: videoRecord.container,
+      filePath: '${videoRecord.filePath}_trim.mp4',
+      thumbnailUrl: videoRecord.thumbnailUrl,
+      savedAt: DateTime(2026, 12, 10),
+      sizeBytes: 1024000,
+      savedToGallery: saveToGallery,
+      sourceUrl: videoRecord.sourceUrl,
+      caption: videoRecord.caption,
+      isVaulted: videoRecord.isVaulted,
+    );
+    _records.insert(0, created);
+    return created;
+  }
+
+  @override
+  Future<int> getLocalVideoDurationMs(String videoPath) async => 65000;
 
   @override
   Future<void> shareSavedRecord(
@@ -141,6 +274,7 @@ class _FakeUniversalStorageService extends UniversalStorageService {
     required File tempFile,
     required ExtractedMediaDetails media,
     required MediaStreamOption stream,
+    bool saveToGallery = true,
   }) async {
     final rec = SavedUniversalMediaRecord(
       id: 'saved_${media.id}_${stream.id}',
@@ -153,7 +287,7 @@ class _FakeUniversalStorageService extends UniversalStorageService {
       thumbnailUrl: media.thumbnailUrl,
       savedAt: DateTime(2026, 11, 29),
       sizeBytes: 1048576,
-      savedToGallery: true,
+      savedToGallery: saveToGallery,
       sourceUrl: media.sourceUrl,
       caption: media.description,
     );
@@ -525,7 +659,7 @@ void main() {
 
       // Version is pinned at bottom of Drawer
       expect(find.byKey(const ValueKey('drawer_version_label')), findsOneWidget);
-      expect(find.text('v1.0.5 (Build 7)'), findsOneWidget);
+      expect(find.text('v1.0.6 (Build 9)'), findsOneWidget);
 
       // Toggle Appearance in Drawer
       expect(vm.isDarkMode, isTrue);
@@ -545,7 +679,7 @@ void main() {
       expect(find.byType(Drawer), findsNothing);
       expect(find.byType(SnackBar), findsOneWidget);
       expect(
-        find.text('You are on the latest version (v1.0.5 (Build 7)).'),
+        find.text('You are on the latest version (v1.0.6 (Build 9)).'),
         findsOneWidget,
       );
 
@@ -553,7 +687,7 @@ void main() {
       await tester.tap(find.byKey(const ValueKey('appbar_menu_btn')));
       await tester.pumpAndSettle();
       expect(
-        find.text('You are up to date (v1.0.5 (Build 7))'),
+        find.text('You are up to date (v1.0.6 (Build 9))'),
         findsOneWidget,
       );
 
@@ -598,7 +732,7 @@ void main() {
           of: find.byType(BottomSheet),
           matching: find.byType(Switch),
         );
-        expect(switches, findsNWidgets(2));
+        expect(switches, findsNWidgets(4));
 
         await tester.ensureVisible(switches.at(0));
         await tester.pumpAndSettle();
@@ -611,6 +745,18 @@ void main() {
         await tester.tap(switches.at(1));
         await tester.pumpAndSettle();
         expect(vm.autoDetectClipboard, isFalse);
+
+        await tester.ensureVisible(switches.at(2));
+        await tester.pumpAndSettle();
+        await tester.tap(switches.at(2));
+        await tester.pumpAndSettle();
+        expect(vm.autoSaveToGallery, isFalse);
+
+        await tester.ensureVisible(switches.at(3));
+        await tester.pumpAndSettle();
+        await tester.tap(switches.at(3));
+        await tester.pumpAndSettle();
+        expect(vm.wifiOnlyDownloads, isTrue);
       }
     });
   });
@@ -2317,6 +2463,344 @@ void main() {
       expect(fakeUpdates.openReviewCalls, 1);
     });
   });
+
+  group('New Platform Extractors, Reddit Audio Muxing & YouTube Playlist/Subtitles', () {
+    test('detects Threads, Bluesky, Pinterest, LinkedIn, Dailymotion & YouTube Playlist IDs', () {
+      expect(
+        UniversalExtractorService.detectPlatform(
+          'https://www.threads.net/@zuck/post/C9abc123',
+        ),
+        MediaPlatform.threads,
+      );
+      expect(
+        UniversalExtractorService.detectPlatform(
+          'https://bsky.app/profile/alice.bsky.social/post/3lbxyz',
+        ),
+        MediaPlatform.bluesky,
+      );
+      expect(
+        UniversalExtractorService.detectPlatform('https://pin.it/4abcXYZ'),
+        MediaPlatform.pinterest,
+      );
+      expect(
+        UniversalExtractorService.detectPlatform(
+          'https://www.linkedin.com/posts/dev_flutter-activity-12345',
+        ),
+        MediaPlatform.linkedin,
+      );
+      expect(
+        UniversalExtractorService.detectPlatform('https://dai.ly/x8abcde'),
+        MediaPlatform.dailymotion,
+      );
+
+      expect(
+        UniversalExtractorService.parseYouTubePlaylistId(
+          'https://www.youtube.com/playlist?list=PL1234567890abcdef',
+        ),
+        'PL1234567890abcdef',
+      );
+      expect(
+        UniversalExtractorService.parseYouTubePlaylistId(
+          'https://www.youtube.com/watch?v=aqz-KE-bpKQ&list=RD123456789012',
+        ),
+        isNull,
+      );
+    });
+
+    test('Reddit extractor probes companion DASH_AUDIO_128.mp4 and pairs audio for muxing', () async {
+      final extractor = UniversalExtractorService(
+        clientFactory: () => MockClient((req) async {
+          final url = req.url.toString();
+          if (url.endsWith('.json')) {
+            return http.Response(
+              jsonEncode([
+                {
+                  'data': {
+                    'children': [
+                      {
+                        'data': {
+                          'id': 'rd999',
+                          'title': 'Epic Drone Dive With Sound',
+                          'author': 'fpv_pilot',
+                          'thumbnail': 'https://b.thumbs.redditmedia.com/t.jpg',
+                          'secure_media': {
+                            'reddit_video': {
+                              'fallback_url':
+                                  'https://v.redd.it/vid777/DASH_1080.mp4?source=fallback',
+                              'height': 1080,
+                              'duration': 42,
+                              'is_gif': false,
+                            },
+                          },
+                        },
+                      },
+                    ],
+                  },
+                },
+              ]),
+              200,
+            );
+          }
+          if (url == 'https://v.redd.it/vid777/DASH_AUDIO_128.mp4') {
+            return http.Response('', 200, headers: {'content-length': '512000'});
+          }
+          if (url == 'https://v.redd.it/vid777/DASH_480.mp4') {
+            return http.Response('', 200, headers: {'content-length': '2048000'});
+          }
+          if (url.contains('DASH_1080.mp4')) {
+            return http.Response('', 200, headers: {'content-length': '8388608'});
+          }
+          return http.Response('', 404);
+        }),
+      );
+
+      final media = await extractor.extractMedia(
+        'https://www.reddit.com/r/fpv/comments/rd999/epic_drone_dive/',
+      );
+      expect(media.platform, MediaPlatform.reddit);
+      expect(media.videoStreams.length, 2);
+      expect(media.videoStreams.first.requiresAudioMux, isTrue);
+      expect(
+        media.videoStreams.first.pairedAudioStream?.downloadUrl,
+        'https://v.redd.it/vid777/DASH_AUDIO_128.mp4',
+      );
+      expect(media.audioStreams.length, 1);
+    });
+
+    test('X / Twitter extractor parses multi-bitrate MP4 variants and photo carousels', () async {
+      final extractor = UniversalExtractorService(
+        clientFactory: () => MockClient((req) async {
+          if (req.url.host == 'api.fxtwitter.com') {
+            return http.Response(
+              jsonEncode({
+                'tweet': {
+                  'text': 'Multi-photo & HD video thread!',
+                  'author': {'screen_name': 'tech_creator'},
+                  'media': {
+                    'videos': [
+                      {
+                        'url': 'https://video.twimg.com/vid/1080.mp4',
+                        'thumbnail_url': 'https://pbs.twimg.com/thumb.jpg',
+                        'formats': [
+                          {
+                            'url': 'https://video.twimg.com/ext_tw_video/1/pu/vid/1280x720/hd.mp4',
+                            'bitrate': 2176000,
+                            'container': 'mp4',
+                          },
+                          {
+                            'url': 'https://video.twimg.com/ext_tw_video/1/pu/vid/640x360/sd.mp4',
+                            'bitrate': 832000,
+                            'container': 'mp4',
+                          },
+                        ],
+                      },
+                    ],
+                    'photos': [
+                      {'url': 'https://pbs.twimg.com/media/slide1.jpg'},
+                      {'url': 'https://pbs.twimg.com/media/slide2.jpg'},
+                    ],
+                  },
+                },
+              }),
+              200,
+            );
+          }
+          return http.Response('', 200);
+        }),
+      );
+
+      final media = await extractor.extractMedia(
+        'https://x.com/tech_creator/status/9988776655',
+      );
+      expect(media.platform, MediaPlatform.twitterX);
+      expect(media.videoStreams.length, 2);
+      expect(media.imageAndCoverStreams.length, 2);
+      expect(media.carouselBatchStreams.length, 3);
+    });
+  });
+
+  group('Persistent Settings, Download Queue, Library Search/Vault & Media Tools', () {
+    test('persists preferences, enforces Wi-Fi Only check, and queues concurrent downloads', () async {
+      final fakeStorage = _FakeUniversalStorageService([]);
+      final completer1 = Completer<void>();
+      final startedIds = <String>[];
+
+      final slowExtractor = _ControllableQueueExtractorService(
+        onStartDownload: (stream, dest) async {
+          startedIds.add(stream.id);
+          if (stream.id == 'stream_1080p') {
+            await completer1.future;
+          }
+          await dest.writeAsBytes(List<int>.filled(32, 1));
+          return dest;
+        },
+      );
+
+      final vm = UniversalDownloaderViewModel(
+        extractorService: slowExtractor,
+        storageService: fakeStorage,
+        updateService: _FakeAppUpdateService(),
+      );
+      await vm.initialize(onSharedLinkReceived: (_) {});
+
+      // Preferences persist to storage
+      vm.setPreferredQuality(AutoDownloadQuality.hd720p);
+      vm.setWifiOnlyDownloads(true);
+      expect(fakeStorage.persistedPrefs.preferredQuality, AutoDownloadQuality.hd720p);
+      expect(fakeStorage.persistedPrefs.wifiOnlyDownloads, isTrue);
+
+      await vm.extractFromUrl('https://www.instagram.com/reel/QueueTest1/');
+      expect(vm.extractionHistory.length, 1);
+
+      // Wi-Fi disconnected -> blocks download with helpful per-stream error
+      fakeStorage.fakeIsWifiConnected = false;
+      final blocked = await vm.downloadStream(vm.currentMedia!.videoStreams.first);
+      expect(blocked, isFalse);
+      expect(
+        vm.errorForStream('stream_1080p'),
+        contains('Wi-Fi Only mode is active'),
+      );
+
+      // Reconnect Wi-Fi -> start first download and enqueue second download concurrently
+      fakeStorage.fakeIsWifiConnected = true;
+      final dl1 = vm.downloadStream(vm.currentMedia!.streams[0]);
+      await Future<void>.delayed(const Duration(milliseconds: 20));
+      expect(vm.isBusyWithDownload, isTrue);
+
+      final dl2 = vm.downloadStream(vm.currentMedia!.streams[1]);
+      await Future<void>.delayed(const Duration(milliseconds: 20));
+      expect(vm.downloadQueue.length, 1);
+      expect(vm.isStreamQueued('stream_720p'), isTrue);
+
+      completer1.complete();
+      final results = await Future.wait([dl1, dl2]);
+      expect(results, [true, true]);
+      expect(startedIds, ['stream_1080p', 'stream_720p']);
+      expect(vm.savedRecords.length, 2);
+    });
+
+    testWidgets(
+        'Saved Library supports Search, Private Vault PIN lock, Favorites, and Lossless Audio Extraction tool',
+        (tester) async {
+      tester.view.physicalSize = const Size(412, 915);
+      tester.view.devicePixelRatio = 1.0;
+      addTearDown(() {
+        tester.view.resetPhysicalSize();
+        tester.view.resetDevicePixelRatio();
+      });
+
+      final rec1 = SavedUniversalMediaRecord(
+        id: 'lib_vid_1',
+        platform: MediaPlatform.youtube,
+        title: 'Flutter 4K Architecture Guide',
+        author: '@flutterdev',
+        qualityLabel: '1080p MP4',
+        container: 'MP4',
+        filePath: '/tmp/flutter_guide.mp4',
+        thumbnailUrl: '',
+        savedAt: DateTime(2026, 12, 9),
+        sizeBytes: 10485760,
+        savedToGallery: true,
+        sourceUrl: 'https://youtu.be/abc12345678',
+      );
+      final rec2 = SavedUniversalMediaRecord(
+        id: 'lib_vid_2',
+        platform: MediaPlatform.instagram,
+        title: 'Kochi Street Food Tour',
+        author: '@foodie',
+        qualityLabel: '720p MP4',
+        container: 'MP4',
+        filePath: '/tmp/kochi_food.mp4',
+        thumbnailUrl: '',
+        savedAt: DateTime(2026, 12, 8),
+        sizeBytes: 4194304,
+        savedToGallery: true,
+        sourceUrl: 'https://instagram.com/reel/xyz/',
+      );
+
+      final fakeStorage = _FakeUniversalStorageService([rec1, rec2]);
+      final vm = UniversalDownloaderViewModel(
+        storageService: fakeStorage,
+        updateService: _FakeAppUpdateService(),
+      );
+      await tester.runAsync(() => vm.initialize(onSharedLinkReceived: (_) {}));
+
+      await tester.pumpWidget(
+        UniversalVideoDownloaderApp(
+          viewModel: vm,
+          enableLaunchSideEffects: false,
+        ),
+      );
+      await tester.pumpAndSettle();
+
+      // Switch to Saved Library
+      await tester.tap(find.text('Saved Library'));
+      await tester.pumpAndSettle();
+
+      expect(find.text('Flutter 4K Architecture Guide'), findsWidgets);
+      expect(find.text('Kochi Street Food Tour'), findsOneWidget);
+
+      // 1) Search filters Saved Library
+      await tester.enterText(
+        find.byKey(const ValueKey('library_search_field')),
+        'Kochi',
+      );
+      await tester.pumpAndSettle();
+      expect(find.text('Kochi Street Food Tour'), findsOneWidget);
+      expect(find.text('Flutter 4K Architecture Guide'), findsNothing);
+
+      // Clear search
+      await tester.enterText(
+        find.byKey(const ValueKey('library_search_field')),
+        '',
+      );
+      await tester.pumpAndSettle();
+
+      // 2) Open Tools menu on rec1 -> Extract Audio (Lossless M4A)
+      final toolsBtn = find.byKey(const ValueKey('saved_record_tools_lib_vid_1'));
+      await tester.ensureVisible(toolsBtn);
+      await tester.pumpAndSettle();
+      await tester.tap(toolsBtn);
+      await tester.pumpAndSettle();
+
+      await tester.tap(find.byKey(const ValueKey('tool_extract_audio_tile')));
+      await tester.pumpAndSettle();
+      expect(
+        find.text('Flutter 4K Architecture Guide (Audio)'),
+        findsWidgets,
+      );
+
+      // 3) Set Vault PIN, move rec2 to Private Vault, and unlock Vault with PIN
+      vm.setVaultPin('2580');
+      vm.lockVault();
+      await tester.pumpAndSettle();
+
+      await vm.moveRecordVaultState(rec2, toVault: true);
+      await tester.pumpAndSettle();
+      // Vaulted item is hidden from public Saved Library
+      expect(find.text('Kochi Street Food Tour'), findsNothing);
+      expect(vm.vaultedRecordCount, 1);
+
+      // Tap Private Vault lock button -> asks for PIN
+      final vaultBtn = find.byKey(const ValueKey('library_vault_btn'));
+      await tester.ensureVisible(vaultBtn);
+      await tester.pumpAndSettle();
+      await tester.tap(vaultBtn);
+      await tester.pumpAndSettle();
+      expect(find.byKey(const ValueKey('unlock_vault_dialog')), findsOneWidget);
+
+      await tester.enterText(
+        find.byKey(const ValueKey('unlock_vault_pin_field')),
+        '2580',
+      );
+      await tester.tap(find.byKey(const ValueKey('unlock_vault_confirm_btn')));
+      await tester.pumpAndSettle();
+
+      expect(vm.isViewingVault, isTrue);
+      expect(find.text('Private Vault'), findsOneWidget);
+      expect(find.text('Kochi Street Food Tour'), findsWidgets);
+    });
+  });
 }
 
 class _BackgroundServiceFakeStorageService extends _FakeUniversalStorageService {
@@ -2339,6 +2823,7 @@ class _BackgroundServiceFakeStorageService extends _FakeUniversalStorageService 
   Future<bool> startNativeBackgroundDownload({
     required ExtractedMediaDetails media,
     required MediaStreamOption stream,
+    bool saveToGallery = true,
   }) async {
     startedStreams.add(stream);
     return true;
@@ -2444,6 +2929,7 @@ class _MuxingFakeStorageService extends UniversalStorageService {
     required File tempFile,
     required ExtractedMediaDetails media,
     required MediaStreamOption stream,
+    bool saveToGallery = true,
   }) async {
     final record = SavedUniversalMediaRecord(
       id: 'saved_${stream.id}',
@@ -2456,7 +2942,7 @@ class _MuxingFakeStorageService extends UniversalStorageService {
       thumbnailUrl: media.thumbnailUrl,
       savedAt: DateTime(2026, 11, 29),
       sizeBytes: await tempFile.length(),
-      savedToGallery: true,
+      savedToGallery: saveToGallery,
       sourceUrl: media.sourceUrl,
     );
     _saved.insert(0, record);
@@ -2532,4 +3018,14 @@ class _SharedPromptStubExtractorService extends UniversalExtractorService {
   }) {
     return onDownload(stream, destinationFile);
   }
+}
+
+class _ControllableQueueExtractorService extends _SharedPromptStubExtractorService {
+  _ControllableQueueExtractorService({required this.onStartDownload})
+      : super(onDownload: onStartDownload);
+
+  final Future<File> Function(
+    MediaStreamOption stream,
+    File destinationFile,
+  ) onStartDownload;
 }

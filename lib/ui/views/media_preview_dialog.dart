@@ -1,6 +1,7 @@
 import 'dart:io';
 
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
 import 'package:path_provider/path_provider.dart';
 import 'package:universal_video_downloader_mobile/data/services/universal_extractor_service.dart';
 import 'package:universal_video_downloader_mobile/domain/models/universal_media_models.dart';
@@ -11,17 +12,29 @@ class UniversalMediaPreviewDialog extends StatefulWidget {
   const UniversalMediaPreviewDialog({
     super.key,
     this.record,
+    this.playlistRecords,
+    this.initialIndex = 0,
     this.onShare,
+    this.onShareRecord,
+    this.onEnterPip,
+    this.onExtractAudio,
     this.media,
     this.stream,
     this.onDownloadStream,
   }) : assert(
-         record != null || (media != null && stream != null),
-         'Provide either a saved record or a detected (media, stream) pair.',
+         record != null ||
+             (playlistRecords != null && playlistRecords.length > 0) ||
+             (media != null && stream != null),
+         'Provide either a saved record, playlistRecords, or a detected (media, stream) pair.',
        );
 
   final SavedUniversalMediaRecord? record;
+  final List<SavedUniversalMediaRecord>? playlistRecords;
+  final int initialIndex;
   final VoidCallback? onShare;
+  final void Function(SavedUniversalMediaRecord record)? onShareRecord;
+  final VoidCallback? onEnterPip;
+  final void Function(SavedUniversalMediaRecord record)? onExtractAudio;
 
   final ExtractedMediaDetails? media;
   final MediaStreamOption? stream;
@@ -56,32 +69,52 @@ class _UniversalMediaPreviewDialogState
 
   VideoPlayerController? _controller;
   File? _stagedPlaybackFile;
+  late int _currentIndex;
   bool _isInitializing = true;
   bool _isMuted = false;
   bool _isLooping = true;
+  bool _isFullscreen = false;
+  bool _isLandscape = false;
   double _playbackSpeed = 1.0;
+  String? _subtitleFilePreviewText;
   String? _errorText;
 
-  bool get _isRemoteStream => widget.record == null && widget.stream != null;
+  SavedUniversalMediaRecord? get _activeRecord {
+    final list = widget.playlistRecords;
+    if (list != null && list.isNotEmpty) {
+      final safeIdx = _currentIndex.clamp(0, list.length - 1);
+      return list[safeIdx];
+    }
+    return widget.record;
+  }
+
+  bool get _hasPlaylist =>
+      widget.playlistRecords != null && widget.playlistRecords!.length > 1;
+
+  bool get _isRemoteStream => _activeRecord == null && widget.stream != null;
 
   MediaPlatform get _platform =>
-      widget.record?.platform ??
+      _activeRecord?.platform ??
       widget.media?.platform ??
       MediaPlatform.genericWeb;
 
   String get _title {
-    final raw = widget.record?.title ?? widget.media?.title ?? '';
+    final raw = _activeRecord?.title ?? widget.media?.title ?? '';
     final clean = UniversalExtractorService.sanitizeMetadataText(raw);
     return clean.isNotEmpty ? clean : '${_platform.displayName} Preview';
   }
 
   String get _subtitle {
-    if (widget.record != null) {
-      final r = widget.record!;
-      final author = UniversalExtractorService.sanitizeAuthor(r.author);
-      return author.isNotEmpty
-          ? '$author • ${r.qualityLabel} • ${r.formattedSize}'
-          : '${r.qualityLabel} • ${r.formattedSize}';
+    final rec = _activeRecord;
+    if (rec != null) {
+      final author = UniversalExtractorService.sanitizeAuthor(rec.author);
+      final base = author.isNotEmpty
+          ? '$author • ${rec.qualityLabel} • ${rec.formattedSize}'
+          : '${rec.qualityLabel} • ${rec.formattedSize}';
+      if (_hasPlaylist) {
+        return '(${_currentIndex + 1}/${widget.playlistRecords!.length}) • $base';
+      }
+      return base;
     }
     final m = widget.media!;
     final s = widget.stream!;
@@ -92,12 +125,12 @@ class _UniversalMediaPreviewDialogState
   }
 
   String get _containerLower =>
-      (widget.record?.container ?? widget.stream?.container ?? 'mp4')
+      (_activeRecord?.container ?? widget.stream?.container ?? 'mp4')
           .trim()
           .toLowerCase();
 
   bool get _isVideo {
-    if (widget.record != null) return widget.record!.isVideo;
+    if (_activeRecord != null) return _activeRecord!.isVideo;
     if (widget.stream != null) return widget.stream!.isVideo;
     return _containerLower == 'mp4' ||
         _containerLower == 'mov' ||
@@ -105,6 +138,7 @@ class _UniversalMediaPreviewDialogState
   }
 
   bool get _isAudio {
+    if (_activeRecord != null) return _activeRecord!.isAudio;
     if (widget.stream != null) return widget.stream!.isAudio;
     return _containerLower == 'm4a' ||
         _containerLower == 'mp3' ||
@@ -112,10 +146,18 @@ class _UniversalMediaPreviewDialogState
   }
 
   bool get _isImage {
+    if (_activeRecord != null) return _activeRecord!.isImage;
     if (widget.stream != null) return widget.stream!.isImage;
     return _containerLower == 'jpg' ||
         _containerLower == 'jpeg' ||
-        _containerLower == 'png';
+        _containerLower == 'png' ||
+        _containerLower == 'webp';
+  }
+
+  bool get _isSubtitle {
+    if (_activeRecord != null) return _activeRecord!.isSubtitle;
+    if (widget.stream != null) return widget.stream!.isSubtitle;
+    return _containerLower == 'vtt' || _containerLower == 'srt';
   }
 
   bool get _isPlayableMedia => _isVideo || _isAudio;
@@ -123,6 +165,10 @@ class _UniversalMediaPreviewDialogState
   @override
   void initState() {
     super.initState();
+    final list = widget.playlistRecords;
+    _currentIndex = (list != null && list.isNotEmpty)
+        ? widget.initialIndex.clamp(0, list.length - 1)
+        : 0;
     _initMedia();
   }
 
@@ -191,6 +237,61 @@ class _UniversalMediaPreviewDialogState
     await ctrl.play();
   }
 
+  Future<void> _switchPlaylistOffset(int delta) async {
+    final list = widget.playlistRecords;
+    if (list == null || list.length <= 1) return;
+    final nextIdx = (_currentIndex + delta) % list.length;
+    final wrapped = nextIdx < 0 ? list.length - 1 : nextIdx;
+    if (wrapped == _currentIndex) return;
+
+    final oldCtrl = _controller;
+    _controller = null;
+    await oldCtrl?.dispose();
+    await _cleanupStagedPlaybackFile();
+    if (!mounted) return;
+    setState(() {
+      _currentIndex = wrapped;
+      _errorText = null;
+      _subtitleFilePreviewText = null;
+      _isInitializing = true;
+    });
+    await _initMedia();
+  }
+
+  Future<void> _toggleFullscreen() async {
+    final nextFull = !_isFullscreen;
+    setState(() => _isFullscreen = nextFull);
+    if (!nextFull && _isLandscape) {
+      _isLandscape = false;
+      await SystemChrome.setPreferredOrientations(const [
+        DeviceOrientation.portraitUp,
+        DeviceOrientation.portraitDown,
+      ]);
+      await SystemChrome.setEnabledSystemUIMode(SystemUiMode.edgeToEdge);
+    }
+  }
+
+  Future<void> _toggleOrientation() async {
+    final nextLandscape = !_isLandscape;
+    setState(() {
+      _isLandscape = nextLandscape;
+      if (nextLandscape) _isFullscreen = true;
+    });
+    if (nextLandscape) {
+      await SystemChrome.setEnabledSystemUIMode(SystemUiMode.immersiveSticky);
+      await SystemChrome.setPreferredOrientations(const [
+        DeviceOrientation.landscapeLeft,
+        DeviceOrientation.landscapeRight,
+      ]);
+    } else {
+      await SystemChrome.setEnabledSystemUIMode(SystemUiMode.edgeToEdge);
+      await SystemChrome.setPreferredOrientations(const [
+        DeviceOrientation.portraitUp,
+        DeviceOrientation.portraitDown,
+      ]);
+    }
+  }
+
   Future<void> _retryInitMedia() async {
     final oldCtrl = _controller;
     _controller = null;
@@ -199,6 +300,7 @@ class _UniversalMediaPreviewDialogState
     if (!mounted) return;
     setState(() {
       _errorText = null;
+      _subtitleFilePreviewText = null;
       _isInitializing = true;
     });
     await _initMedia();
@@ -207,7 +309,7 @@ class _UniversalMediaPreviewDialogState
   Future<void> _initMedia() async {
     if (_isRemoteStream) {
       final stream = widget.stream!;
-      if (_isImage) {
+      if (_isImage || _isSubtitle) {
         if (mounted) setState(() => _isInitializing = false);
         return;
       }
@@ -252,7 +354,7 @@ class _UniversalMediaPreviewDialogState
       return;
     }
 
-    final record = widget.record!;
+    final record = _activeRecord!;
     final file = File(record.filePath);
     if (!await file.exists()) {
       if (!mounted) return;
@@ -260,6 +362,26 @@ class _UniversalMediaPreviewDialogState
         _isInitializing = false;
         _errorText = 'Local file not found on device.';
       });
+      return;
+    }
+
+    if (_isSubtitle) {
+      try {
+        final txt = await file.readAsString();
+        if (mounted) {
+          setState(() {
+            _subtitleFilePreviewText = txt;
+            _isInitializing = false;
+          });
+        }
+      } catch (e) {
+        if (mounted) {
+          setState(() {
+            _errorText = 'Could not read subtitle file: $e';
+            _isInitializing = false;
+          });
+        }
+      }
       return;
     }
 
@@ -344,6 +466,13 @@ class _UniversalMediaPreviewDialogState
 
   @override
   void dispose() {
+    if (_isLandscape) {
+      SystemChrome.setEnabledSystemUIMode(SystemUiMode.edgeToEdge);
+      SystemChrome.setPreferredOrientations(const [
+        DeviceOrientation.portraitUp,
+        DeviceOrientation.portraitDown,
+      ]);
+    }
     _controller?.dispose();
     _cleanupStagedPlaybackFile();
     super.dispose();
@@ -413,108 +542,186 @@ class _UniversalMediaPreviewDialogState
     if (mounted) setState(() => _playbackSpeed = nextSpeed);
   }
 
+  void _triggerShare() {
+    final active = _activeRecord;
+    if (active != null && widget.onShareRecord != null) {
+      widget.onShareRecord!(active);
+    } else {
+      widget.onShare?.call();
+    }
+  }
+
   @override
   Widget build(BuildContext context) {
     final palette = StudioPalette.of(context);
-    final bg = palette.surface;
-    final textPrimary = palette.textPrimary;
-    final textMuted = palette.textMuted;
+    final bg = _isFullscreen ? Colors.black : palette.surface;
+    final textPrimary = _isFullscreen ? Colors.white : palette.textPrimary;
+    final textMuted =
+        _isFullscreen ? Colors.white70 : palette.textMuted;
     final accent = Color(_platform.accentColorValue);
+    final activeRec = _activeRecord;
 
     return Dialog(
       backgroundColor: bg,
-      insetPadding: const EdgeInsets.symmetric(horizontal: 14, vertical: 20),
+      insetPadding: _isFullscreen
+          ? EdgeInsets.zero
+          : const EdgeInsets.symmetric(horizontal: 14, vertical: 20),
       shape: RoundedRectangleBorder(
-        borderRadius: BorderRadius.circular(22),
-        side: BorderSide(color: palette.border),
+        borderRadius: BorderRadius.circular(_isFullscreen ? 0 : 22),
+        side: _isFullscreen
+            ? BorderSide.none
+            : BorderSide(color: palette.border),
       ),
       child: ConstrainedBox(
-        constraints: const BoxConstraints(maxWidth: 480, maxHeight: 740),
-        child: Padding(
-          padding: const EdgeInsets.all(16),
-          child: Column(
-            mainAxisSize: MainAxisSize.min,
-            crossAxisAlignment: CrossAxisAlignment.stretch,
-            children: [
-              Row(
+        constraints: _isFullscreen
+            ? const BoxConstraints.expand()
+            : const BoxConstraints(maxWidth: 480, maxHeight: 760),
+        child: SafeArea(
+          child: GestureDetector(
+            behavior: HitTestBehavior.translucent,
+            onHorizontalDragEnd: _hasPlaylist
+                ? (details) {
+                    final vx = details.primaryVelocity ?? 0;
+                    if (vx < -250) {
+                      _switchPlaylistOffset(1);
+                    } else if (vx > 250) {
+                      _switchPlaylistOffset(-1);
+                    }
+                  }
+                : null,
+            child: Padding(
+              padding: const EdgeInsets.all(14),
+              child: Column(
+                mainAxisSize:
+                    _isFullscreen ? MainAxisSize.max : MainAxisSize.min,
+                crossAxisAlignment: CrossAxisAlignment.stretch,
                 children: [
-                  Container(
-                    padding: const EdgeInsets.symmetric(
-                      horizontal: 8,
-                      vertical: 4,
-                    ),
-                    decoration: BoxDecoration(
-                      color: accent,
-                      borderRadius: BorderRadius.circular(6),
-                    ),
-                    child: Text(
-                      _platform.shortTag,
-                      style: const TextStyle(
-                        color: Colors.white,
-                        fontWeight: FontWeight.w900,
-                        fontSize: 11,
-                      ),
-                    ),
-                  ),
-                  const SizedBox(width: 10),
-                  Expanded(
-                    child: Column(
-                      crossAxisAlignment: CrossAxisAlignment.start,
-                      children: [
-                        Text(
-                          _title,
-                          maxLines: 1,
-                          overflow: TextOverflow.ellipsis,
-                          style: TextStyle(
-                            fontWeight: FontWeight.w800,
-                            fontSize: 15,
-                            color: textPrimary,
+                  Row(
+                    children: [
+                      Container(
+                        padding: const EdgeInsets.symmetric(
+                          horizontal: 8,
+                          vertical: 4,
+                        ),
+                        decoration: BoxDecoration(
+                          color: accent,
+                          borderRadius: BorderRadius.circular(6),
+                        ),
+                        child: Text(
+                          _platform.shortTag,
+                          style: const TextStyle(
+                            color: Colors.white,
+                            fontWeight: FontWeight.w900,
+                            fontSize: 11,
                           ),
                         ),
-                        const SizedBox(height: 2),
-                        Text(
-                          _subtitle,
-                          maxLines: 1,
-                          overflow: TextOverflow.ellipsis,
-                          style: TextStyle(fontSize: 12, color: textMuted),
-                        ),
-                      ],
-                    ),
-                  ),
-                  if (widget.onShare != null)
-                    IconButton(
-                      tooltip: 'Share File',
-                      onPressed: widget.onShare,
-                      icon: Icon(Icons.share_rounded, color: textPrimary),
-                    ),
-                  if (_isRemoteStream && widget.onDownloadStream != null)
-                    FilledButton.tonalIcon(
-                      style: FilledButton.styleFrom(
-                        visualDensity: VisualDensity.compact,
                       ),
-                      onPressed: () {
-                        Navigator.of(context).pop();
-                        widget.onDownloadStream!();
-                      },
-                      icon: const Icon(Icons.download_rounded, size: 16),
-                      label: const Text('Save'),
-                    ),
-                  IconButton(
-                    tooltip: 'Close',
-                    onPressed: () => Navigator.of(context).pop(),
-                    icon: Icon(Icons.close_rounded, color: textMuted),
+                      const SizedBox(width: 10),
+                      Expanded(
+                        child: Column(
+                          crossAxisAlignment: CrossAxisAlignment.start,
+                          children: [
+                            Text(
+                              _title,
+                              maxLines: 1,
+                              overflow: TextOverflow.ellipsis,
+                              style: TextStyle(
+                                fontWeight: FontWeight.w800,
+                                fontSize: 14.5,
+                                color: textPrimary,
+                              ),
+                            ),
+                            const SizedBox(height: 2),
+                            Text(
+                              _subtitle,
+                              maxLines: 1,
+                              overflow: TextOverflow.ellipsis,
+                              style:
+                                  TextStyle(fontSize: 11.5, color: textMuted),
+                            ),
+                          ],
+                        ),
+                      ),
+                      if (_isVideo && widget.onEnterPip != null)
+                        IconButton(
+                          key: const ValueKey('player_pip_btn'),
+                          tooltip: 'Picture-in-Picture',
+                          visualDensity: VisualDensity.compact,
+                          onPressed: widget.onEnterPip,
+                          icon: Icon(
+                            Icons.picture_in_picture_alt_rounded,
+                            color: textPrimary,
+                            size: 20,
+                          ),
+                        ),
+                      IconButton(
+                        key: const ValueKey('player_fullscreen_btn'),
+                        tooltip:
+                            _isFullscreen ? 'Exit Fullscreen' : 'Fullscreen',
+                        visualDensity: VisualDensity.compact,
+                        onPressed: _toggleFullscreen,
+                        icon: Icon(
+                          _isFullscreen
+                              ? Icons.fullscreen_exit_rounded
+                              : Icons.fullscreen_rounded,
+                          color: textPrimary,
+                          size: 22,
+                        ),
+                      ),
+                      if (widget.onShare != null ||
+                          widget.onShareRecord != null)
+                        IconButton(
+                          tooltip: 'Share File',
+                          visualDensity: VisualDensity.compact,
+                          onPressed: _triggerShare,
+                          icon: Icon(
+                            Icons.share_rounded,
+                            color: textPrimary,
+                            size: 20,
+                          ),
+                        ),
+                      if (_isRemoteStream && widget.onDownloadStream != null)
+                        FilledButton.tonalIcon(
+                          style: FilledButton.styleFrom(
+                            visualDensity: VisualDensity.compact,
+                          ),
+                          onPressed: () {
+                            Navigator.of(context).pop();
+                            widget.onDownloadStream!();
+                          },
+                          icon: const Icon(Icons.download_rounded, size: 16),
+                          label: const Text('Save'),
+                        ),
+                      IconButton(
+                        tooltip: 'Close',
+                        visualDensity: VisualDensity.compact,
+                        onPressed: () => Navigator.of(context).pop(),
+                        icon: Icon(Icons.close_rounded, color: textMuted),
+                      ),
+                    ],
                   ),
+                  const SizedBox(height: 10),
+                  if (_isFullscreen)
+                    Expanded(
+                      child: _buildBody(
+                        accent: accent,
+                        textPrimary: textPrimary,
+                        textMuted: textMuted,
+                        activeRecord: activeRec,
+                      ),
+                    )
+                  else
+                    Flexible(
+                      child: _buildBody(
+                        accent: accent,
+                        textPrimary: textPrimary,
+                        textMuted: textMuted,
+                        activeRecord: activeRec,
+                      ),
+                    ),
                 ],
               ),
-              const SizedBox(height: 12),
-              Flexible(
-                child: _buildBody(
-                  accent: accent,
-                  textPrimary: textPrimary,
-                  textMuted: textMuted,
-                ),
-              ),
-            ],
+            ),
           ),
         ),
       ),
@@ -525,6 +732,7 @@ class _UniversalMediaPreviewDialogState
     required Color accent,
     required Color textPrimary,
     required Color textMuted,
+    required SavedUniversalMediaRecord? activeRecord,
   }) {
     if (_isInitializing) {
       return SizedBox(
@@ -583,6 +791,28 @@ class _UniversalMediaPreviewDialogState
       );
     }
 
+    if (_isSubtitle) {
+      return Container(
+        padding: const EdgeInsets.all(14),
+        decoration: BoxDecoration(
+          color: Colors.black.withValues(alpha: 0.25),
+          borderRadius: BorderRadius.circular(14),
+        ),
+        child: SingleChildScrollView(
+          child: SelectableText(
+            _subtitleFilePreviewText ??
+                'Subtitle track ready to save (${widget.stream?.qualityLabel ?? "VTT"}).',
+            style: TextStyle(
+              fontFamily: 'monospace',
+              fontSize: 12.5,
+              height: 1.45,
+              color: textPrimary,
+            ),
+          ),
+        ),
+      );
+    }
+
     if (_isPlayableMedia && _controller != null) {
       final ctrl = _controller!;
       final aspect = (_isVideo && ctrl.value.aspectRatio > 0)
@@ -590,7 +820,7 @@ class _UniversalMediaPreviewDialogState
           : (16 / 9);
 
       return Column(
-        mainAxisSize: MainAxisSize.min,
+        mainAxisSize: _isFullscreen ? MainAxisSize.max : MainAxisSize.min,
         children: [
           Flexible(
             child: ClipRRect(
@@ -666,14 +896,15 @@ class _UniversalMediaPreviewDialogState
                                       vertical: 3,
                                     ),
                                     decoration: BoxDecoration(
-                                      color: Colors.black.withValues(alpha: 0.55),
+                                      color:
+                                          Colors.black.withValues(alpha: 0.55),
                                       borderRadius: BorderRadius.circular(999),
                                       border: Border.all(
                                         color: accent.withValues(alpha: 0.55),
                                       ),
                                     ),
                                     child: Text(
-                                      'AUDIO PREVIEW',
+                                      'AUDIO PLAYER',
                                       style: TextStyle(
                                         fontSize: 10,
                                         fontWeight: FontWeight.w800,
@@ -719,7 +950,7 @@ class _UniversalMediaPreviewDialogState
               ),
             ),
           ),
-          const SizedBox(height: 12),
+          const SizedBox(height: 10),
 
           ValueListenableBuilder<VideoPlayerValue>(
             valueListenable: ctrl,
@@ -776,20 +1007,31 @@ class _UniversalMediaPreviewDialogState
                       ],
                     ),
                   ),
-                  const SizedBox(height: 6),
+                  const SizedBox(height: 4),
                   Row(
                     mainAxisAlignment: MainAxisAlignment.center,
                     children: [
-                      IconButton(
-                        tooltip: 'Restart from beginning',
-                        onPressed: _restartFromBeginning,
-                        icon: Icon(
-                          Icons.skip_previous_rounded,
-                          color: textPrimary,
-                          size: 24,
+                      if (_hasPlaylist)
+                        IconButton(
+                          key: const ValueKey('player_prev_item_btn'),
+                          tooltip: 'Previous Item',
+                          onPressed: () => _switchPlaylistOffset(-1),
+                          icon: Icon(
+                            Icons.chevron_left_rounded,
+                            color: textPrimary,
+                            size: 28,
+                          ),
+                        )
+                      else
+                        IconButton(
+                          tooltip: 'Restart from beginning',
+                          onPressed: _restartFromBeginning,
+                          icon: Icon(
+                            Icons.skip_previous_rounded,
+                            color: textPrimary,
+                            size: 24,
+                          ),
                         ),
-                      ),
-                      const SizedBox(width: 6),
                       IconButton(
                         tooltip: 'Rewind 10 seconds',
                         onPressed: () =>
@@ -797,10 +1039,9 @@ class _UniversalMediaPreviewDialogState
                         icon: Icon(
                           Icons.replay_10_rounded,
                           color: textPrimary,
-                          size: 26,
+                          size: 25,
                         ),
                       ),
-                      const SizedBox(width: 6),
                       IconButton(
                         tooltip: value.isPlaying ? 'Pause' : 'Play',
                         onPressed: _togglePlayPause,
@@ -812,7 +1053,6 @@ class _UniversalMediaPreviewDialogState
                           size: 46,
                         ),
                       ),
-                      const SizedBox(width: 6),
                       IconButton(
                         tooltip: 'Forward 10 seconds',
                         onPressed: () =>
@@ -820,9 +1060,20 @@ class _UniversalMediaPreviewDialogState
                         icon: Icon(
                           Icons.forward_10_rounded,
                           color: textPrimary,
-                          size: 26,
+                          size: 25,
                         ),
                       ),
+                      if (_hasPlaylist)
+                        IconButton(
+                          key: const ValueKey('player_next_item_btn'),
+                          tooltip: 'Next Item',
+                          onPressed: () => _switchPlaylistOffset(1),
+                          icon: Icon(
+                            Icons.chevron_right_rounded,
+                            color: textPrimary,
+                            size: 28,
+                          ),
+                        ),
                     ],
                   ),
                   const SizedBox(height: 6),
@@ -855,6 +1106,27 @@ class _UniversalMediaPreviewDialogState
                         isActive: _isMuted,
                         onTap: _toggleMute,
                       ),
+                      if (_isVideo)
+                        _PreviewUtilityPill(
+                          icon: Icons.screen_rotation_rounded,
+                          label: _isLandscape ? 'Portrait' : 'Landscape',
+                          color: _isLandscape ? accent : textPrimary,
+                          isActive: _isLandscape,
+                          onTap: _toggleOrientation,
+                        ),
+                      if (_isVideo &&
+                          activeRecord != null &&
+                          widget.onExtractAudio != null)
+                        _PreviewUtilityPill(
+                          icon: Icons.audiotrack_rounded,
+                          label: 'Extract Audio',
+                          color: accent,
+                          isActive: false,
+                          onTap: () {
+                            Navigator.of(context).pop();
+                            widget.onExtractAudio!(activeRecord);
+                          },
+                        ),
                     ],
                   ),
                 ],
@@ -866,22 +1138,54 @@ class _UniversalMediaPreviewDialogState
     }
 
     if (_isImage) {
-      return ClipRRect(
-        borderRadius: BorderRadius.circular(14),
-        child: InteractiveViewer(
-          minScale: 0.8,
-          maxScale: 4.0,
-          child: _isRemoteStream
-              ? Image.network(
-                  widget.stream!.downloadUrl,
-                  headers: buildHttpHeadersForUrl(widget.stream!.downloadUrl),
-                  fit: BoxFit.contain,
-                )
-              : Image.file(
-                  File(widget.record!.filePath),
-                  fit: BoxFit.contain,
+      return Column(
+        mainAxisSize: _isFullscreen ? MainAxisSize.max : MainAxisSize.min,
+        children: [
+          Flexible(
+            child: ClipRRect(
+              borderRadius: BorderRadius.circular(14),
+              child: InteractiveViewer(
+                minScale: 0.8,
+                maxScale: 4.0,
+                child: _isRemoteStream
+                    ? Image.network(
+                        widget.stream!.downloadUrl,
+                        headers:
+                            buildHttpHeadersForUrl(widget.stream!.downloadUrl),
+                        fit: BoxFit.contain,
+                      )
+                    : Image.file(
+                        File(activeRecord!.filePath),
+                        fit: BoxFit.contain,
+                      ),
+              ),
+            ),
+          ),
+          if (_hasPlaylist) ...[
+            const SizedBox(height: 8),
+            Row(
+              mainAxisAlignment: MainAxisAlignment.center,
+              children: [
+                IconButton(
+                  key: const ValueKey('player_prev_item_btn'),
+                  tooltip: 'Previous Photo',
+                  onPressed: () => _switchPlaylistOffset(-1),
+                  icon: Icon(Icons.chevron_left_rounded, color: textPrimary),
                 ),
-        ),
+                Text(
+                  'Swipe or tap arrows (${_currentIndex + 1}/${widget.playlistRecords!.length})',
+                  style: TextStyle(fontSize: 12, color: textMuted),
+                ),
+                IconButton(
+                  key: const ValueKey('player_next_item_btn'),
+                  tooltip: 'Next Photo',
+                  onPressed: () => _switchPlaylistOffset(1),
+                  icon: Icon(Icons.chevron_right_rounded, color: textPrimary),
+                ),
+              ],
+            ),
+          ],
+        ],
       );
     }
 

@@ -1,9 +1,10 @@
 import 'package:flutter/material.dart';
+import 'package:universal_video_downloader_mobile/domain/models/universal_media_models.dart';
 import 'package:universal_video_downloader_mobile/ui/core/studio_theme.dart';
 import 'package:universal_video_downloader_mobile/ui/view_models/universal_downloader_view_model.dart';
 
-/// Displays the Studio Settings bottom sheet with automation, storage paths,
-/// appearance selection, and on-device privacy guarantees.
+/// Displays the Studio Settings bottom sheet with automation, quality defaults,
+/// Wi-Fi / gallery toggles, Private Vault PIN setup, appearance, and privacy guarantees.
 Future<void> showStudioSettingsSheet(
   BuildContext context,
   UniversalDownloaderViewModel vm,
@@ -20,6 +21,16 @@ class _StudioSettingsSheet extends StatelessWidget {
   const _StudioSettingsSheet({required this.viewModel});
 
   final UniversalDownloaderViewModel viewModel;
+
+  Future<void> _promptSetVaultPin(BuildContext context) async {
+    final pin = await showDialog<String>(
+      context: context,
+      builder: (_) => _SetVaultPinDialog(hasExistingPin: viewModel.hasVaultPin),
+    );
+    if (pin != null && pin.length >= 4) {
+      viewModel.setVaultPin(pin);
+    }
+  }
 
   @override
   Widget build(BuildContext context) {
@@ -133,7 +144,7 @@ class _StudioSettingsSheet extends StatelessWidget {
                   ),
                   const SizedBox(height: 14),
 
-                  // Automation Card
+                  // Automation & Network Card
                   _SettingsSectionCard(
                     palette: palette,
                     borderColor: palette.primary.withValues(alpha: 0.35),
@@ -141,17 +152,21 @@ class _StudioSettingsSheet extends StatelessWidget {
                       crossAxisAlignment: CrossAxisAlignment.stretch,
                       children: [
                         _SettingToggleRow(
+                          switchKey:
+                              const ValueKey('settings_switch_auto_download'),
                           palette: palette,
                           icon: Icons.bolt_rounded,
                           iconColor: palette.primary,
-                          title: 'Auto-Download Best HD Video on Share',
+                          title: 'Auto-Download on Share',
                           subtitle:
-                              'Instantly start saving top HD MP4 streams when shared from YouTube, Instagram, Facebook, or X.',
+                              'Instantly start saving your preferred quality when shared from YouTube, Instagram, Facebook, or X.',
                           value: viewModel.autoDownloadOnShare,
                           onChanged: viewModel.setAutoDownloadOnShare,
                         ),
                         const SizedBox(height: 10),
                         _SettingToggleRow(
+                          switchKey:
+                              const ValueKey('settings_switch_clipboard'),
                           palette: palette,
                           icon: Icons.content_paste_search_rounded,
                           iconColor: palette.secondary,
@@ -160,6 +175,155 @@ class _StudioSettingsSheet extends StatelessWidget {
                               'Spot copied media URLs automatically when returning to SP Video Downloader.',
                           value: viewModel.autoDetectClipboard,
                           onChanged: viewModel.setAutoDetectClipboard,
+                        ),
+                        const SizedBox(height: 10),
+                        _SettingToggleRow(
+                          switchKey:
+                              const ValueKey('settings_switch_auto_gallery'),
+                          palette: palette,
+                          icon: Icons.photo_library_rounded,
+                          iconColor: palette.emerald,
+                          title: 'Auto-Save to Device Gallery',
+                          subtitle:
+                              'Export downloaded MP4 videos & photos directly to your Gallery album.',
+                          value: viewModel.autoSaveToGallery,
+                          onChanged: viewModel.setAutoSaveToGallery,
+                        ),
+                        const SizedBox(height: 10),
+                        _SettingToggleRow(
+                          switchKey:
+                              const ValueKey('settings_switch_wifi_only'),
+                          palette: palette,
+                          icon: Icons.wifi_rounded,
+                          iconColor: palette.cyan,
+                          title: 'Wi-Fi Only Downloads',
+                          subtitle:
+                              'Prevent large HD video downloads over metered mobile data.',
+                          value: viewModel.wifiOnlyDownloads,
+                          onChanged: viewModel.setWifiOnlyDownloads,
+                        ),
+                      ],
+                    ),
+                  ),
+                  const SizedBox(height: 12),
+
+                  // Default Auto-Download Quality Card
+                  _SettingsSectionCard(
+                    palette: palette,
+                    child: Column(
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      children: [
+                        Text(
+                          'Preferred 1-Tap & Batch Quality',
+                          style: TextStyle(
+                            fontSize: 14.5,
+                            fontWeight: FontWeight.w800,
+                            color: palette.textPrimary,
+                          ),
+                        ),
+                        const SizedBox(height: 4),
+                        Text(
+                          'Used for 1-Tap Share Auto-Download and YouTube Playlist batch downloads.',
+                          style: TextStyle(
+                            fontSize: 11.5,
+                            color: palette.textMuted,
+                          ),
+                        ),
+                        const SizedBox(height: 10),
+                        Wrap(
+                          spacing: 8,
+                          runSpacing: 8,
+                          children: AutoDownloadQuality.values.map((q) {
+                            final selected = viewModel.preferredQuality == q;
+                            return ChoiceChip(
+                              key: ValueKey('settings_quality_${q.name}'),
+                              label: Text(
+                                q.label,
+                                style: TextStyle(
+                                  fontSize: 12,
+                                  fontWeight: FontWeight.w800,
+                                  color: selected
+                                      ? palette.primary
+                                      : palette.textPrimary,
+                                ),
+                              ),
+                              selected: selected,
+                              onSelected: (_) =>
+                                  viewModel.setPreferredQuality(q),
+                            );
+                          }).toList(),
+                        ),
+                      ],
+                    ),
+                  ),
+                  const SizedBox(height: 12),
+
+                  // Private Vault PIN Security Card
+                  _SettingsSectionCard(
+                    palette: palette,
+                    child: Row(
+                      children: [
+                        Container(
+                          width: 36,
+                          height: 36,
+                          decoration: BoxDecoration(
+                            color: palette.amber.withValues(alpha: 0.16),
+                            borderRadius: BorderRadius.circular(10),
+                          ),
+                          child: Icon(
+                            Icons.lock_rounded,
+                            size: 19,
+                            color: palette.amber,
+                          ),
+                        ),
+                        const SizedBox(width: 10),
+                        Expanded(
+                          child: Column(
+                            crossAxisAlignment: CrossAxisAlignment.start,
+                            children: [
+                              Text(
+                                'Private Vault PIN Lock',
+                                style: TextStyle(
+                                  fontSize: 14,
+                                  fontWeight: FontWeight.w800,
+                                  color: palette.textPrimary,
+                                ),
+                              ),
+                              Text(
+                                viewModel.hasVaultPin
+                                    ? 'PIN active • ${viewModel.vaultedRecordCount} file(s) protected'
+                                    : 'No PIN set • Tap Set PIN to lock Vault',
+                                style: TextStyle(
+                                  fontSize: 11.5,
+                                  color: palette.textMuted,
+                                ),
+                              ),
+                            ],
+                          ),
+                        ),
+                        if (viewModel.hasVaultPin)
+                          TextButton(
+                            key: const ValueKey('settings_remove_pin_btn'),
+                            onPressed: viewModel.removeVaultPin,
+                            child: Text(
+                              'Remove',
+                              style: TextStyle(
+                                color: palette.danger,
+                                fontWeight: FontWeight.w800,
+                                fontSize: 12,
+                              ),
+                            ),
+                          ),
+                        FilledButton.tonal(
+                          key: const ValueKey('settings_set_pin_btn'),
+                          onPressed: () => _promptSetVaultPin(context),
+                          child: Text(
+                            viewModel.hasVaultPin ? 'Change' : 'Set PIN',
+                            style: const TextStyle(
+                              fontWeight: FontWeight.w800,
+                              fontSize: 12,
+                            ),
+                          ),
                         ),
                       ],
                     ),
@@ -390,6 +554,7 @@ class _SettingsSectionCard extends StatelessWidget {
 
 class _SettingToggleRow extends StatelessWidget {
   const _SettingToggleRow({
+    this.switchKey,
     required this.palette,
     required this.icon,
     required this.iconColor,
@@ -399,6 +564,7 @@ class _SettingToggleRow extends StatelessWidget {
     required this.onChanged,
   });
 
+  final Key? switchKey;
   final StudioPalette palette;
   final IconData icon;
   final Color iconColor;
@@ -453,7 +619,7 @@ class _SettingToggleRow extends StatelessWidget {
             ),
           ),
           const SizedBox(width: 8),
-          Switch(value: value, onChanged: onChanged),
+          Switch(key: switchKey, value: value, onChanged: onChanged),
         ],
       ),
     );
@@ -617,6 +783,80 @@ class _PrivacyBullet extends StatelessWidget {
           ),
         ],
       ),
+    );
+  }
+}
+
+class _SetVaultPinDialog extends StatefulWidget {
+  const _SetVaultPinDialog({required this.hasExistingPin});
+
+  final bool hasExistingPin;
+
+  @override
+  State<_SetVaultPinDialog> createState() => _SetVaultPinDialogState();
+}
+
+class _SetVaultPinDialogState extends State<_SetVaultPinDialog> {
+  final TextEditingController _controller = TextEditingController();
+
+  @override
+  void dispose() {
+    _controller.dispose();
+    super.dispose();
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final palette = StudioPalette.of(context);
+    return AlertDialog(
+      key: const ValueKey('set_vault_pin_dialog'),
+      title: Text(
+        widget.hasExistingPin ? 'Change Vault PIN' : 'Set 4-Digit Vault PIN',
+        style: TextStyle(
+          fontSize: 16.5,
+          fontWeight: FontWeight.w800,
+          color: palette.textPrimary,
+        ),
+      ),
+      content: Column(
+        mainAxisSize: MainAxisSize.min,
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        children: [
+          Text(
+            'Protect your Private Vault folder with a 4-digit PIN. Vaulted videos are hidden from the public Gallery.',
+            style: TextStyle(fontSize: 12.5, color: palette.textMuted),
+          ),
+          const SizedBox(height: 12),
+          TextField(
+            key: const ValueKey('vault_pin_input_field'),
+            controller: _controller,
+            keyboardType: TextInputType.number,
+            obscureText: true,
+            maxLength: 6,
+            autofocus: true,
+            decoration: const InputDecoration(
+              hintText: 'Enter 4-6 digit PIN',
+              prefixIcon: Icon(Icons.lock_outline_rounded),
+            ),
+          ),
+        ],
+      ),
+      actions: [
+        TextButton(
+          onPressed: () => Navigator.of(context).pop(),
+          child: const Text('Cancel'),
+        ),
+        FilledButton(
+          key: const ValueKey('save_vault_pin_btn'),
+          onPressed: () {
+            final val = _controller.text.trim();
+            if (val.length >= 4) {
+              Navigator.of(context).pop(val);
+            }
+          },
+          child: const Text('Save PIN'),
+        ),
+      ],
     );
   }
 }

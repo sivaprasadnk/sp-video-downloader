@@ -93,6 +93,7 @@ class _WhatsAppStatusScreenState extends State<WhatsAppStatusScreen>
     }
   }
 
+  // ignore: unused_element
   Future<void> _handleSaveAllVisible(
     List<WhatsAppStatusMediaItem> items,
   ) async {
@@ -129,13 +130,27 @@ class _WhatsAppStatusScreenState extends State<WhatsAppStatusScreen>
       );
   }
 
-  void _openPreview(WhatsAppStatusMediaItem item) {
-    final previewRecord = item.toPreviewRecord();
+  void _openPreview(
+    WhatsAppStatusMediaItem item,
+    List<WhatsAppStatusMediaItem> visibleList,
+  ) {
+    final idx = visibleList.indexWhere((e) => e.id == item.id);
+    final playlist = visibleList.map((e) => e.toPreviewRecord()).toList();
     showDialog<void>(
       context: context,
       builder: (_) => UniversalMediaPreviewDialog(
-        record: previewRecord,
-        onShare: () => widget.viewModel.shareWhatsAppStatus(item),
+        record: item.toPreviewRecord(),
+        playlistRecords: playlist,
+        initialIndex: idx >= 0 ? idx : 0,
+        onEnterPip: widget.viewModel.enterPictureInPictureMode,
+        onShareRecord: (rec) {
+          final match = visibleList
+              .where((w) => w.id == rec.id)
+              .firstOrNull;
+          if (match != null) {
+            widget.viewModel.shareWhatsAppStatus(match);
+          }
+        },
       ),
     );
   }
@@ -213,18 +228,18 @@ class _WhatsAppStatusScreenState extends State<WhatsAppStatusScreen>
                 ],
               ),
               actions: [
-                if (filtered.isNotEmpty)
-                  Padding(
-                    padding: const EdgeInsets.only(right: 6),
-                    child: StudioIconAction(
-                      key: const ValueKey('wa_save_all_btn'),
-                      icon: Icons.download_for_offline_rounded,
-                      tooltip: 'Save All Visible Statuses',
-                      size: 36,
-                      iconColor: waGreen,
-                      onTap: () => _handleSaveAllVisible(filtered),
-                    ),
-                  ),
+                // if (filtered.isNotEmpty)
+                  // Padding(
+                  //   padding: const EdgeInsets.only(right: 6),
+                  //   child: StudioIconAction(
+                  //     key: const ValueKey('wa_save_all_btn'),
+                  //     icon: Icons.download_for_offline_rounded,
+                  //     tooltip: 'Save All Visible Statuses',
+                  //     size: 36,
+                  //     iconColor: waGreen,
+                  //     onTap: () => _handleSaveAllVisible(filtered),
+                  //   ),
+                  // ),
                 Padding(
                   padding: const EdgeInsets.only(right: 12),
                   child: StudioIconAction(
@@ -313,6 +328,7 @@ class _WhatsAppStatusScreenState extends State<WhatsAppStatusScreen>
                                     final item = filtered[idx];
                                     return _buildStatusGridCard(
                                       item: item,
+                                      visibleList: filtered,
                                       vm: vm,
                                       palette: palette,
                                       accent: waGreen,
@@ -589,6 +605,7 @@ class _WhatsAppStatusScreenState extends State<WhatsAppStatusScreen>
 
   Widget _buildStatusGridCard({
     required WhatsAppStatusMediaItem item,
+    required List<WhatsAppStatusMediaItem> visibleList,
     required UniversalDownloaderViewModel vm,
     required StudioPalette palette,
     required Color accent,
@@ -609,7 +626,7 @@ class _WhatsAppStatusScreenState extends State<WhatsAppStatusScreen>
               borderRadius: const BorderRadius.vertical(
                 top: Radius.circular(18),
               ),
-              onTap: () => _openPreview(item),
+              onTap: () => _openPreview(item, visibleList),
               child: Stack(
                 fit: StackFit.expand,
                 children: [

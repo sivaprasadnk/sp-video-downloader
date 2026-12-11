@@ -28,8 +28,8 @@ class AppVersionInfo {
   static const AppVersionInfo fallback = AppVersionInfo(
     appName: 'SP Video Downloader',
     packageName: 'dev.sivaprasadnk.universal_video_downloader_mobile',
-    version: '1.0.5',
-    buildNumber: '7',
+    version: '1.0.6',
+    buildNumber: '9',
   );
 }
 
@@ -120,7 +120,7 @@ class AppUpdateService {
             Uri.parse(_githubReleasesApi),
             headers: const {
               'Accept': 'application/vnd.github+json',
-              'User-Agent': 'UniversalVideoDownloaderMobile/1.0.5',
+              'User-Agent': 'UniversalVideoDownloaderMobile/1.0.6',
             },
           )
           .timeout(const Duration(seconds: 7));

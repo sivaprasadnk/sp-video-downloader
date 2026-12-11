@@ -146,6 +146,34 @@ class UniversalExtractorService {
     return null;
   }
 
+  /// Extracts a YouTube playlist ID (`PL...`, `OLAK5uy_...`, `UU...`, `FL...`) from playlist or watch URLs.
+  static String? parseYouTubePlaylistId(String rawUrl) {
+    final extracted = extractUrlFromSharedText(rawUrl) ?? rawUrl.trim();
+    if (extracted.isEmpty) return null;
+    var normalized = extracted.replaceAll(RegExp(r'[).,!?;]+$'), '');
+    if (!normalized.startsWith('http://') &&
+        !normalized.startsWith('https://')) {
+      normalized = 'https://$normalized';
+    }
+    final uri = Uri.tryParse(normalized);
+    if (uri == null || uri.host.isEmpty) return null;
+    final host = uri.host.toLowerCase().replaceFirst(RegExp(r'^www\.'), '');
+    final isYt = host == 'youtube.com' ||
+        host == 'm.youtube.com' ||
+        host == 'music.youtube.com' ||
+        host == 'youtu.be';
+    if (!isYt) return null;
+    final listId = uri.queryParameters['list']?.trim() ?? '';
+    if (listId.length < 10) return null;
+    final isDedicatedPlaylistPage =
+        uri.pathSegments.any((s) => s.toLowerCase() == 'playlist');
+    if (!isDedicatedPlaylistPage && listId.startsWith('RD')) {
+      // Ignore infinite auto-generated Radio mixes on single video watch links.
+      return null;
+    }
+    return listId;
+  }
+
   static Map<String, String> _extractYouTubeClientHeaders(
     yte.YoutubeApiClient client,
   ) {
@@ -247,42 +275,69 @@ class UniversalExtractorService {
     return _extractHttpUrlFromText(trimmed);
   }
 
-  /// Automatically detects which platform a URL belongs to.
+  /// Automatically detects which platform a URL belongs to using parsed hostname matching
+  /// so domains like `reddit.com` / `pinterest.com` never false-match `t.co`, and `dropbox.com` never false-matches `x.com`.
   static MediaPlatform detectPlatform(String rawInput) {
     final url = extractUrlFromSharedText(rawInput) ?? rawInput.trim();
     final lower = url.toLowerCase();
+    final normalized =
+        (lower.startsWith('http://') || lower.startsWith('https://'))
+            ? lower
+            : 'https://$lower';
+    final host =
+        (Uri.tryParse(normalized)?.host ?? '').toLowerCase().replaceFirst(
+              RegExp(r'^www\.'),
+              '',
+            );
 
-    if (lower.contains('youtube.com') ||
-        lower.contains('youtu.be') ||
-        lower.contains('youtube-nocookie.com')) {
+    bool matchesDomain(String domain) =>
+        host == domain || host.endsWith('.$domain');
+
+    if (matchesDomain('youtube.com') ||
+        matchesDomain('youtu.be') ||
+        matchesDomain('youtube-nocookie.com')) {
       return MediaPlatform.youtube;
     }
-    if (lower.contains('instagram.com') ||
-        lower.contains('instagr.am') ||
-        lower.contains('ddinstagram.com') ||
-        lower.contains('eeinstagram.com')) {
+    if (matchesDomain('instagram.com') ||
+        matchesDomain('instagr.am') ||
+        matchesDomain('ddinstagram.com') ||
+        matchesDomain('eeinstagram.com')) {
       return MediaPlatform.instagram;
     }
-    if (lower.contains('facebook.com') ||
-        lower.contains('fb.watch') ||
-        lower.contains('fb.com')) {
+    if (matchesDomain('facebook.com') ||
+        matchesDomain('fb.watch') ||
+        matchesDomain('fb.com')) {
       return MediaPlatform.facebook;
     }
-    if (lower.contains('x.com') ||
-        lower.contains('twitter.com') ||
-        lower.contains('t.co')) {
+    if (matchesDomain('x.com') ||
+        matchesDomain('twitter.com') ||
+        matchesDomain('fxtwitter.com') ||
+        matchesDomain('vxtwitter.com') ||
+        host == 't.co') {
       return MediaPlatform.twitterX;
     }
-    if (lower.contains('tiktok.com')) {
+    if (matchesDomain('tiktok.com')) {
       return MediaPlatform.tiktok;
     }
-    if (lower.contains('reddit.com') || lower.contains('redd.it')) {
+    if (matchesDomain('reddit.com') || matchesDomain('redd.it')) {
       return MediaPlatform.reddit;
     }
-    if (lower.contains('vimeo.com')) {
+    if (matchesDomain('threads.net') || matchesDomain('threads.com')) {
+      return MediaPlatform.threads;
+    }
+    if (matchesDomain('bsky.app')) {
+      return MediaPlatform.bluesky;
+    }
+    if (matchesDomain('vimeo.com')) {
       return MediaPlatform.vimeo;
     }
-    if (lower.contains('pinterest.com') || lower.contains('pin.it')) {
+    if (matchesDomain('dailymotion.com') || matchesDomain('dai.ly')) {
+      return MediaPlatform.dailymotion;
+    }
+    if (matchesDomain('linkedin.com') || matchesDomain('lnkd.in')) {
+      return MediaPlatform.linkedin;
+    }
+    if (matchesDomain('pinterest.com') || matchesDomain('pin.it')) {
       return MediaPlatform.pinterest;
     }
     if (RegExp(r'\.(mp4|mov|webm|m4v|mp3|m4a|wav|jpg|jpeg|png)(\?|$)',
@@ -303,7 +358,7 @@ class UniversalExtractorService {
     final cleanUrl = extractUrlFromSharedText(rawInput) ?? rawInput.trim();
     if (cleanUrl.isEmpty) {
       throw const FormatException(
-        'Paste or share a valid link from YouTube, Instagram, Facebook, X/Twitter, TikTok, Reddit, or a direct media URL.',
+        'Paste or share a valid link from YouTube, Instagram, Facebook, X/Twitter, TikTok, Reddit, Threads, or a direct media URL.',
       );
     }
 
@@ -323,23 +378,60 @@ class UniversalExtractorService {
           allowAv1Mux: allowAv1Mux,
         );
       case MediaPlatform.instagram:
-        extracted =
-            await _extractInstagram(cleanUrl, detectedFromShare: detectedFromShare);
+        extracted = await _extractInstagram(
+          cleanUrl,
+          detectedFromShare: detectedFromShare,
+        );
       case MediaPlatform.facebook:
-        extracted =
-            await _extractFacebook(cleanUrl, detectedFromShare: detectedFromShare);
+        extracted = await _extractFacebook(
+          cleanUrl,
+          detectedFromShare: detectedFromShare,
+        );
       case MediaPlatform.twitterX:
-        extracted =
-            await _extractTwitterX(cleanUrl, detectedFromShare: detectedFromShare);
+        extracted = await _extractTwitterX(
+          cleanUrl,
+          detectedFromShare: detectedFromShare,
+        );
       case MediaPlatform.tiktok:
-        extracted =
-            await _extractTikTok(cleanUrl, detectedFromShare: detectedFromShare);
+        extracted = await _extractTikTok(
+          cleanUrl,
+          detectedFromShare: detectedFromShare,
+        );
       case MediaPlatform.reddit:
-        extracted =
-            await _extractReddit(cleanUrl, detectedFromShare: detectedFromShare);
+        extracted = await _extractReddit(
+          cleanUrl,
+          detectedFromShare: detectedFromShare,
+        );
+      case MediaPlatform.threads:
+        extracted = await _extractThreads(
+          cleanUrl,
+          detectedFromShare: detectedFromShare,
+        );
+      case MediaPlatform.bluesky:
+        extracted = await _extractBluesky(
+          cleanUrl,
+          detectedFromShare: detectedFromShare,
+        );
+      case MediaPlatform.pinterest:
+        extracted = await _extractPinterest(
+          cleanUrl,
+          detectedFromShare: detectedFromShare,
+        );
+      case MediaPlatform.linkedin:
+        extracted = await _extractLinkedIn(
+          cleanUrl,
+          detectedFromShare: detectedFromShare,
+        );
+      case MediaPlatform.dailymotion:
+        extracted = await _extractDailymotion(
+          cleanUrl,
+          detectedFromShare: detectedFromShare,
+        );
       case MediaPlatform.directMedia:
-        extracted =
-            await _extractDirectFile(cleanUrl, detectedFromShare: detectedFromShare);
+        extracted = await _extractDirectFile(
+          cleanUrl,
+          detectedFromShare: detectedFromShare,
+        );
       default:
         extracted = await _extractGenericWebMedia(
           cleanUrl,
@@ -458,11 +550,27 @@ class UniversalExtractorService {
     bool allowAv1Mux = true,
   }) async {
     final videoId = parseYouTubeVideoId(url);
+    final playlistId = parseYouTubePlaylistId(url);
+
+    // Standalone YouTube Playlist page (e.g. youtube.com/playlist?list=PL...)
+    if (videoId == null && playlistId != null) {
+      return _extractYouTubePlaylist(
+        url,
+        playlistId: playlistId,
+        detectedFromShare: detectedFromShare,
+      );
+    }
+
     if (videoId == null) {
       throw const FormatException(
         'Could not recognize YouTube video ID from this link.',
       );
     }
+
+    final Future<(String?, List<PlaylistVideoEntry>)>? playlistFuture =
+        playlistId != null
+            ? _tryFetchYouTubePlaylistEntries(playlistId)
+            : null;
 
     // Engine 1: InnerTube (androidSdkless / androidVr / android / ios, requireWatchPage: false)
     try {
@@ -627,6 +735,15 @@ class UniversalExtractorService {
               downloadUrl: 'https://i.ytimg.com/vi/$videoId/maxresdefault.jpg',
             ),
           );
+          streams.addAll(meta.captionStreams);
+
+          String? playlistTitle;
+          List<PlaylistVideoEntry> playlistEntries = const [];
+          if (playlistFuture != null) {
+            final res = await playlistFuture;
+            playlistTitle = res.$1;
+            playlistEntries = res.$2;
+          }
 
           return ExtractedMediaDetails(
             id: 'yt_$videoId',
@@ -639,6 +756,8 @@ class UniversalExtractorService {
             durationLabel: meta.durationLabel,
             streams: streams,
             detectedFromShare: detectedFromShare,
+            playlistTitle: playlistTitle,
+            playlistEntries: playlistEntries,
           );
         }
       }
@@ -739,6 +858,8 @@ class UniversalExtractorService {
                       as String?) ??
                   '';
               final lenSecs = _parseIntAny(vd?['lengthSeconds']);
+              final captionStreams =
+                  _parseInnerTubeCaptions(videoId, decoded['captions']);
               return _YouTubeMeta(
                 title: title,
                 author: author,
@@ -749,6 +870,7 @@ class UniversalExtractorService {
                 durationLabel: lenSecs > 0
                     ? _formatDuration(Duration(seconds: lenSecs))
                     : 'Video',
+                captionStreams: captionStreams,
               );
             }
           }
@@ -975,6 +1097,32 @@ class UniversalExtractorService {
             downloadUrl: 'https://i.ytimg.com/vi/$videoId/maxresdefault.jpg',
           ),
         );
+
+        final rawCaptions = data['captions'] as List<dynamic>? ?? const [];
+        final seenLangs = <String>{};
+        for (final c in rawCaptions.take(6)) {
+          if (c is! Map<String, dynamic>) continue;
+          final cUrl = (c['url'] as String?)?.trim() ?? '';
+          if (cUrl.isEmpty) continue;
+          final langCode =
+              ((c['language_code'] ?? c['languageCode']) as String? ?? 'en')
+                  .trim();
+          if (!seenLangs.add(langCode)) continue;
+          final label = (c['label'] as String?)?.trim() ?? langCode.toUpperCase();
+          final resolvedCaptionUrl =
+              cUrl.startsWith('http') ? cUrl : '$baseUrl$cUrl';
+          streams.add(
+            MediaStreamOption(
+              id: 'yt_sub_${videoId}_$langCode',
+              label: 'Subtitles ($label)',
+              qualityLabel: '$label VTT Subtitles',
+              container: 'vtt',
+              category: StreamCategory.subtitleCaption,
+              downloadUrl: resolvedCaptionUrl,
+              languageCode: langCode,
+            ),
+          );
+        }
 
         return ExtractedMediaDetails(
           id: 'yt_$videoId',
@@ -1306,6 +1454,18 @@ class UniversalExtractorService {
     await probeSlide(1);
     if (streams.isEmpty) return null;
 
+    final lowerSource = sourceUrl.toLowerCase();
+    final maybeCarousel = lowerSource.contains('/p/') ||
+        html.toLowerCase().contains('carousel') ||
+        html.contains('Slide ');
+    if (maybeCarousel) {
+      for (var slide = 2; slide <= 10; slide++) {
+        final before = streams.length;
+        await probeSlide(slide);
+        if (streams.length == before) break;
+      }
+    }
+
     final cleanTitle = rawCaption.isNotEmpty
         ? _buildConciseTitle(rawCaption, fallback: '')
         : '';
@@ -1424,6 +1584,48 @@ class UniversalExtractorService {
                 downloadUrl: mainVideoUrl,
               ),
             );
+          }
+
+          // Multi-slide Instagram Carousel children (edge_sidecar_to_children)
+          final sidecarEdges = (media['edge_sidecar_to_children']
+              as Map<String, dynamic>?)?['edges'];
+          if (sidecarEdges is List && sidecarEdges.length >= 2) {
+            streams.clear();
+            for (var idx = 0; idx < sidecarEdges.length; idx++) {
+              final edge = sidecarEdges[idx];
+              final node = (edge is Map<String, dynamic>)
+                  ? edge['node'] as Map<String, dynamic>?
+                  : null;
+              if (node == null) continue;
+              final slideNo = idx + 1;
+              final slideVid = node['video_url'] as String?;
+              final slideImg = node['display_url'] as String?;
+              if (slideVid != null && slideVid.isNotEmpty) {
+                streams.add(
+                  MediaStreamOption(
+                    id: 'ig_gql_slide_vid_$slideNo',
+                    label: 'Carousel Slide $slideNo Video',
+                    qualityLabel: 'Slide $slideNo • HD MP4',
+                    container: 'mp4',
+                    category: StreamCategory.videoWithAudio,
+                    downloadUrl: slideVid,
+                    slideIndex: slideNo,
+                  ),
+                );
+              } else if (slideImg != null && slideImg.isNotEmpty) {
+                streams.add(
+                  MediaStreamOption(
+                    id: 'ig_gql_slide_img_$slideNo',
+                    label: 'Carousel Slide $slideNo Photo',
+                    qualityLabel: 'Slide $slideNo • HD JPG',
+                    container: 'jpg',
+                    category: StreamCategory.imageSlide,
+                    downloadUrl: slideImg,
+                    slideIndex: slideNo,
+                  ),
+                );
+              }
+            }
           }
 
           if (displayUrl.isNotEmpty) {
@@ -1816,6 +2018,7 @@ class UniversalExtractorService {
       final client = _clientFactory();
       _activeClient = client;
       try {
+        // Tier 1: fxtwitter API (supports multi-resolution video variants, GIFs & multi-photo carousels)
         final apiUri = Uri.parse('https://api.fxtwitter.com/status/$statusId');
         final res = await client
             .get(apiUri, headers: {'User-Agent': _botUserAgent})
@@ -1823,30 +2026,119 @@ class UniversalExtractorService {
         if (res.statusCode == 200) {
           final data = jsonDecode(res.body) as Map<String, dynamic>;
           final tweet = data['tweet'] as Map<String, dynamic>? ?? const {};
-          final authorMap = tweet['author'] as Map<String, dynamic>? ?? const {};
+          final authorMap =
+              tweet['author'] as Map<String, dynamic>? ?? const {};
           final media = tweet['media'] as Map<String, dynamic>? ?? const {};
           final videos = media['videos'] as List<dynamic>? ?? const [];
+          final photos = media['photos'] as List<dynamic>? ?? const [];
 
           final streams = <MediaStreamOption>[];
           String thumb = '';
           for (var i = 0; i < videos.length; i++) {
             final v = videos[i] as Map<String, dynamic>;
             final vUrl = v['url'] as String? ?? '';
+            final vType = (v['type'] as String? ?? 'video').toLowerCase();
+            final isGif = vType == 'gif';
             thumb = v['thumbnail_url'] as String? ?? thumb;
-            if (vUrl.isNotEmpty) {
+            final variants =
+                (v['formats'] ?? v['variants']) as List<dynamic>? ?? const [];
+
+            final mp4Variants = <({String url, int bitrate, String res})>[];
+            for (final rawVar in variants) {
+              if (rawVar is! Map<String, dynamic>) continue;
+              final varUrl = (rawVar['url'] as String?)?.trim() ?? '';
+              final cType = ((rawVar['container'] ??
+                          rawVar['content_type'] ??
+                          '') as String)
+                  .toLowerCase();
+              if (varUrl.isEmpty) continue;
+              if (cType.contains('mp4') || varUrl.contains('.mp4')) {
+                final br = (rawVar['bitrate'] as num?)?.toInt() ?? 0;
+                final resMatch =
+                    RegExp(r'/(\d{3,4}x\d{3,4})/').firstMatch(varUrl);
+                mp4Variants.add((
+                  url: varUrl,
+                  bitrate: br,
+                  res: resMatch?.group(1) ?? '',
+                ));
+              }
+            }
+            mp4Variants.sort((a, b) => b.bitrate.compareTo(a.bitrate));
+
+            if (mp4Variants.length >= 2) {
+              final seenUrls = <String>{};
+              for (var vi = 0; vi < mp4Variants.length; vi++) {
+                final item = mp4Variants[vi];
+                if (!seenUrls.add(item.url)) continue;
+                final tier = item.res.isNotEmpty
+                    ? '${item.res} MP4'
+                    : (vi == 0 ? '1080p / HD MP4' : 'SD Fast MP4');
+                streams.add(
+                  MediaStreamOption(
+                    id: 'x_vid_${i}_$vi',
+                    label: isGif
+                        ? 'Animated GIF Video (MP4)'
+                        : (videos.length > 1
+                            ? 'Slide ${i + 1} Video (${vi == 0 ? "HD" : "SD"})'
+                            : 'X / Twitter Video (${vi == 0 ? "Best HD" : "Data Saver"})'),
+                    qualityLabel:
+                        videos.length > 1 ? 'Slide ${i + 1} • $tier' : tier,
+                    container: 'mp4',
+                    category: StreamCategory.videoWithAudio,
+                    downloadUrl: item.url,
+                    slideIndex: i + 1,
+                  ),
+                );
+              }
+            } else if (vUrl.isNotEmpty) {
+              final width = (v['width'] as num?)?.toInt() ?? 0;
+              final height = (v['height'] as num?)?.toInt() ?? 0;
+              final qLabel = isGif
+                  ? 'Looping GIF • MP4'
+                  : ((width > 0 && height > 0)
+                      ? '${width}x$height HD MP4'
+                      : 'HD MP4');
               streams.add(
                 MediaStreamOption(
                   id: 'x_vid_$i',
-                  label: 'X / Twitter Video #${i + 1}',
-                  qualityLabel: 'HD MP4',
+                  label: isGif
+                      ? 'Animated GIF (MP4)'
+                      : 'X / Twitter Video #${i + 1}',
+                  qualityLabel: qLabel,
                   container: 'mp4',
                   category: StreamCategory.videoWithAudio,
                   downloadUrl: vUrl,
+                  slideIndex: i + 1,
                 ),
               );
             }
           }
-          if (thumb.isNotEmpty) {
+
+          for (var pIdx = 0; pIdx < photos.length; pIdx++) {
+            final p = photos[pIdx];
+            if (p is! Map<String, dynamic>) continue;
+            final pUrl = (p['url'] as String?)?.trim() ?? '';
+            if (pUrl.isEmpty) continue;
+            if (thumb.isEmpty) thumb = pUrl;
+            final slideNo = videos.length + pIdx + 1;
+            streams.add(
+              MediaStreamOption(
+                id: 'x_photo_$pIdx',
+                label: photos.length > 1
+                    ? 'Carousel Photo #${pIdx + 1}'
+                    : 'X / Twitter HD Photo',
+                qualityLabel: photos.length > 1
+                    ? 'Slide $slideNo • HD JPG'
+                    : 'Original HD JPG',
+                container: 'jpg',
+                category: StreamCategory.imageSlide,
+                downloadUrl: pUrl,
+                slideIndex: slideNo,
+              ),
+            );
+          }
+
+          if (thumb.isNotEmpty && photos.isEmpty) {
             streams.add(
               MediaStreamOption(
                 id: 'x_thumb',
@@ -1859,17 +2151,88 @@ class UniversalExtractorService {
             );
           }
           if (streams.isNotEmpty) {
-            final rawText =
-                _unescapeHtml(tweet['text'] as String? ?? 'X / Twitter Video');
+            final rawText = _unescapeHtml(
+              tweet['text'] as String? ?? 'X / Twitter Media',
+            );
             return ExtractedMediaDetails(
               id: 'x_$statusId',
               platform: MediaPlatform.twitterX,
               sourceUrl: url,
-              title: _buildConciseTitle(rawText, fallback: 'X / Twitter Video'),
+              title:
+                  _buildConciseTitle(rawText, fallback: 'X / Twitter Media'),
               author: '@${authorMap['screen_name'] ?? 'x_user'}',
               description: rawText,
               thumbnailUrl: thumb,
-              durationLabel: 'Video',
+              durationLabel: videos.isNotEmpty
+                  ? 'Video'
+                  : 'Photo (${photos.length})',
+              streams: streams,
+              detectedFromShare: detectedFromShare,
+            );
+          }
+        }
+
+        // Tier 2: vxtwitter API fallback
+        final vxUri = Uri.parse('https://api.vxtwitter.com/Twitter/status/$statusId');
+        final vxRes = await client
+            .get(vxUri, headers: {'User-Agent': _botUserAgent})
+            .timeout(const Duration(seconds: 8));
+        if (vxRes.statusCode == 200) {
+          final vx = jsonDecode(vxRes.body) as Map<String, dynamic>;
+          final mediaExtended =
+              vx['media_extended'] as List<dynamic>? ?? const [];
+          final streams = <MediaStreamOption>[];
+          String thumb = '';
+          for (var i = 0; i < mediaExtended.length; i++) {
+            final item = mediaExtended[i];
+            if (item is! Map<String, dynamic>) continue;
+            final mType = (item['type'] as String? ?? '').toLowerCase();
+            final mUrl = (item['url'] as String?)?.trim() ?? '';
+            if (mUrl.isEmpty) continue;
+            final itemThumb = (item['thumbnail_url'] as String?)?.trim() ?? '';
+            if (thumb.isEmpty && itemThumb.isNotEmpty) thumb = itemThumb;
+            if (mType == 'video' || mType == 'gif') {
+              streams.add(
+                MediaStreamOption(
+                  id: 'x_vx_vid_$i',
+                  label: mType == 'gif'
+                      ? 'Animated GIF (MP4)'
+                      : 'X / Twitter HD Video',
+                  qualityLabel: 'HD MP4',
+                  container: 'mp4',
+                  category: StreamCategory.videoWithAudio,
+                  downloadUrl: mUrl,
+                  slideIndex: i + 1,
+                ),
+              );
+            } else if (mType == 'image') {
+              if (thumb.isEmpty) thumb = mUrl;
+              streams.add(
+                MediaStreamOption(
+                  id: 'x_vx_img_$i',
+                  label: 'X / Twitter Photo #${i + 1}',
+                  qualityLabel: 'Original HD JPG',
+                  container: 'jpg',
+                  category: StreamCategory.imageSlide,
+                  downloadUrl: mUrl,
+                  slideIndex: i + 1,
+                ),
+              );
+            }
+          }
+          if (streams.isNotEmpty) {
+            final rawText =
+                _unescapeHtml(vx['text'] as String? ?? 'X / Twitter Media');
+            return ExtractedMediaDetails(
+              id: 'x_$statusId',
+              platform: MediaPlatform.twitterX,
+              sourceUrl: url,
+              title:
+                  _buildConciseTitle(rawText, fallback: 'X / Twitter Media'),
+              author: '@${vx['user_screen_name'] ?? 'x_user'}',
+              description: rawText,
+              thumbnailUrl: thumb,
+              durationLabel: 'X Media',
               streams: streams,
               detectedFromShare: detectedFromShare,
             );
@@ -1882,7 +2245,7 @@ class UniversalExtractorService {
     }
 
     throw const SocketException(
-      'Could not extract video from this X / Twitter link. Make sure the post is public and tap Retry.',
+      'Could not extract media from this X / Twitter link. Make sure the post is public and tap Retry.',
     );
   }
 
@@ -1993,7 +2356,14 @@ class UniversalExtractorService {
     final client = _clientFactory();
     _activeClient = client;
     try {
-      final clean = url.split('?').first.replaceAll(RegExp(r'/$'), '');
+      var workingUrl = url;
+      if (workingUrl.contains('/s/') || workingUrl.contains('redd.it/')) {
+        final resolved = await _resolveRedirectLocation(client, workingUrl);
+        if (resolved != null && resolved.isNotEmpty) {
+          workingUrl = resolved;
+        }
+      }
+      final clean = workingUrl.split('?').first.replaceAll(RegExp(r'/$'), '');
       final jsonUri = Uri.parse('$clean.json');
       final res = await client
           .get(jsonUri, headers: {'User-Agent': _browserUserAgent})
@@ -2003,37 +2373,177 @@ class UniversalExtractorService {
         if (decoded is List && decoded.isNotEmpty) {
           final post =
               decoded[0]['data']['children'][0]['data'] as Map<String, dynamic>;
+          final postId =
+              '${post['id'] ?? DateTime.now().millisecondsSinceEpoch}';
           final title =
-              _unescapeHtml(post['title'] as String? ?? 'Reddit Video');
+              _unescapeHtml(post['title'] as String? ?? 'Reddit Media');
           final author = 'u/${post['author'] ?? 'redditor'}';
-          final thumb = post['thumbnail'] as String? ?? '';
-          final fallbackUrl =
-              post['secure_media']?['reddit_video']?['fallback_url']
-                      as String? ??
-                  post['preview']?['reddit_video_preview']?['fallback_url']
-                      as String?;
+          final rawThumb = post['thumbnail'] as String? ?? '';
+          var thumb = rawThumb.startsWith('http') ? _unescapeHtml(rawThumb) : '';
+
+          Map<String, dynamic>? crosspostVideo;
+          final crossposts = post['crosspost_parent_list'];
+          if (crossposts is List &&
+              crossposts.isNotEmpty &&
+              crossposts.first is Map<String, dynamic>) {
+            final firstCross = crossposts.first as Map<String, dynamic>;
+            crosspostVideo = (firstCross['secure_media']
+                    as Map<String, dynamic>?)?['reddit_video']
+                as Map<String, dynamic>?;
+          }
+
+          final redditVideo = (post['secure_media']?['reddit_video'] ??
+                  post['preview']?['reddit_video_preview'] ??
+                  crosspostVideo)
+              as Map<String, dynamic>?;
+
+          final fallbackUrl = redditVideo?['fallback_url'] as String?;
           if (fallbackUrl != null && fallbackUrl.isNotEmpty) {
+            final cleanFallback = _unescapeHtml(fallbackUrl);
+            final maxHeight = (redditVideo?['height'] as num?)?.toInt() ?? 720;
+            final durationSecs =
+                (redditVideo?['duration'] as num?)?.toInt() ?? 0;
+            final isGif = redditVideo?['is_gif'] == true;
+
+            // Derive v.redd.it base path and probe companion audio track for MediaMuxer!
+            final noQuery = cleanFallback.split('?').first;
+            final lastSlash = noQuery.lastIndexOf('/');
+            final baseVReddit =
+                lastSlash > 8 ? noQuery.substring(0, lastSlash) : '';
+
+            MediaStreamOption? pairedAudio;
+            if (!isGif && baseVReddit.isNotEmpty) {
+              final audioCandidates = [
+                '$baseVReddit/DASH_AUDIO_128.mp4',
+                '$baseVReddit/DASH_audio.mp4',
+                '$baseVReddit/CMAF_AUDIO_128.mp4',
+                '$baseVReddit/DASH_AUDIO_64.mp4',
+                '$baseVReddit/audio',
+              ];
+              for (final candidate in audioCandidates) {
+                final ok = await _probeStreamExists(client, candidate);
+                if (ok) {
+                  pairedAudio = MediaStreamOption(
+                    id: 'rd_aud_$postId',
+                    label: 'Reddit Original Audio',
+                    qualityLabel: '128kbps M4A Audio',
+                    container: 'm4a',
+                    category: StreamCategory.audioOnly,
+                    downloadUrl: candidate,
+                    durationSeconds: durationSecs,
+                  );
+                  break;
+                }
+              }
+            }
+
+            final streams = <MediaStreamOption>[];
+            final primaryLabel = maxHeight >= 1080
+                ? '1080p Full HD MP4'
+                : (maxHeight >= 720 ? '720p HD MP4' : '${maxHeight}p MP4');
+            streams.add(
+              MediaStreamOption(
+                id: 'rd_mp4',
+                label: pairedAudio != null
+                    ? 'Reddit HD Video + Audio'
+                    : 'Reddit HD Video',
+                qualityLabel: primaryLabel,
+                container: 'mp4',
+                category: StreamCategory.videoWithAudio,
+                downloadUrl: cleanFallback,
+                durationSeconds: durationSecs,
+                pairedAudioStream: pairedAudio,
+              ),
+            );
+
+            // Offer 480p data-saver tier if source is 720p+ and DASH_480 exists
+            if (baseVReddit.isNotEmpty && maxHeight >= 720) {
+              final sdCandidate = '$baseVReddit/DASH_480.mp4';
+              if (sdCandidate != noQuery &&
+                  await _probeStreamExists(client, sdCandidate)) {
+                streams.add(
+                  MediaStreamOption(
+                    id: 'rd_mp4_480',
+                    label: pairedAudio != null
+                        ? 'Reddit 480p Video + Audio'
+                        : 'Reddit 480p Video',
+                    qualityLabel: '480p SD MP4',
+                    container: 'mp4',
+                    category: StreamCategory.videoWithAudio,
+                    downloadUrl: sdCandidate,
+                    durationSeconds: durationSecs,
+                    pairedAudioStream: pairedAudio,
+                  ),
+                );
+              }
+            }
+
+            if (pairedAudio != null) {
+              streams.add(pairedAudio);
+            }
+
             return ExtractedMediaDetails(
-              id: 'rd_${post['id'] ?? DateTime.now().millisecondsSinceEpoch}',
+              id: 'rd_$postId',
               platform: MediaPlatform.reddit,
               sourceUrl: url,
               title: _buildConciseTitle(title, fallback: 'Reddit Video'),
               author: author,
               description: title,
-              thumbnailUrl: thumb.startsWith('http') ? thumb : '',
-              durationLabel: 'Video',
-              streams: [
-                MediaStreamOption(
-                  id: 'rd_mp4',
-                  label: 'Reddit HD Video',
-                  qualityLabel: 'HD MP4',
-                  container: 'mp4',
-                  category: StreamCategory.videoWithAudio,
-                  downloadUrl: fallbackUrl,
-                ),
-              ],
+              thumbnailUrl: thumb,
+              durationLabel: durationSecs > 0
+                  ? _formatDuration(Duration(seconds: durationSecs))
+                  : 'Video',
+              streams: streams,
               detectedFromShare: detectedFromShare,
             );
+          }
+
+          // Reddit Multi-Image Gallery support
+          final galleryItems = (post['gallery_data']
+              as Map<String, dynamic>?)?['items'] as List<dynamic>?;
+          final mediaMetadata =
+              post['media_metadata'] as Map<String, dynamic>?;
+          if (galleryItems != null && mediaMetadata != null) {
+            final galleryStreams = <MediaStreamOption>[];
+            for (var i = 0; i < galleryItems.length; i++) {
+              final gItem = galleryItems[i];
+              if (gItem is! Map<String, dynamic>) continue;
+              final mediaId = gItem['media_id'] as String?;
+              if (mediaId == null) continue;
+              final meta = mediaMetadata[mediaId] as Map<String, dynamic>?;
+              final sourceMap = meta?['s'] as Map<String, dynamic>?;
+              final imgUrl = _unescapeHtml(
+                (sourceMap?['u'] ?? sourceMap?['gif'] ?? '') as String,
+              );
+              if (imgUrl.isEmpty) continue;
+              if (thumb.isEmpty) thumb = imgUrl;
+              final slideNo = i + 1;
+              galleryStreams.add(
+                MediaStreamOption(
+                  id: 'rd_gal_$slideNo',
+                  label: 'Gallery Slide $slideNo',
+                  qualityLabel: 'Slide $slideNo • HD JPG',
+                  container: 'jpg',
+                  category: StreamCategory.imageSlide,
+                  downloadUrl: imgUrl,
+                  slideIndex: slideNo,
+                ),
+              );
+            }
+            if (galleryStreams.isNotEmpty) {
+              return ExtractedMediaDetails(
+                id: 'rd_$postId',
+                platform: MediaPlatform.reddit,
+                sourceUrl: url,
+                title: _buildConciseTitle(title, fallback: 'Reddit Gallery'),
+                author: author,
+                description: title,
+                thumbnailUrl: thumb,
+                durationLabel: 'Gallery (${galleryStreams.length})',
+                streams: galleryStreams,
+                detectedFromShare: detectedFromShare,
+              );
+            }
           }
         }
       }
@@ -2043,7 +2553,792 @@ class UniversalExtractorService {
     }
 
     throw const SocketException(
-      'Could not extract video from this Reddit link. Make sure the post contains a public video and tap Retry.',
+      'Could not extract media from this Reddit link. Make sure the post is public and tap Retry.',
+    );
+  }
+
+  Future<bool> _probeStreamExists(http.Client client, String url) async {
+    try {
+      final uri = Uri.parse(url);
+      final headRes = await client
+          .head(uri, headers: {'User-Agent': _browserUserAgent})
+          .timeout(const Duration(seconds: 3));
+      if (headRes.statusCode >= 200 && headRes.statusCode < 300) {
+        return true;
+      }
+      final req = http.Request('GET', uri)
+        ..headers['User-Agent'] = _browserUserAgent
+        ..headers['Range'] = 'bytes=0-0';
+      final streamed =
+          await client.send(req).timeout(const Duration(seconds: 3));
+      try {
+        await streamed.stream.drain<void>();
+      } catch (_) {}
+      return streamed.statusCode == 200 || streamed.statusCode == 206;
+    } catch (_) {
+      return false;
+    }
+  }
+
+  Future<ExtractedMediaDetails> _extractThreads(
+    String url, {
+    required bool detectedFromShare,
+  }) async {
+    final client = _clientFactory();
+    _activeClient = client;
+    try {
+      final fetched = await _fetchHtmlFollowingRedirects(
+        client,
+        url,
+        headers: const {
+          'User-Agent': _botUserAgent,
+          'Accept': 'text/html,application/xhtml+xml',
+        },
+      );
+      final html = fetched.body;
+      if (html.isNotEmpty) {
+        final ogVideo = _extractMetaContent(html, 'og:video:secure_url') ??
+            _extractMetaContent(html, 'og:video') ??
+            _extractJsonFieldUrl(html, const ['video_url']);
+        final ogImage = _extractMetaContent(html, 'og:image') ?? '';
+        final ogTitle =
+            sanitizeMetadataText(_extractMetaContent(html, 'og:title'));
+        final ogDesc =
+            sanitizeMetadataText(_extractMetaContent(html, 'og:description'));
+        final handleMatch =
+            RegExp(r'threads\.(?:net|com)/@([A-Za-z0-9_.\-]+)').firstMatch(url);
+        final author = handleMatch != null
+            ? '@${handleMatch.group(1)}'
+            : 'Threads Creator';
+
+        final streams = <MediaStreamOption>[];
+        if (ogVideo != null && ogVideo.isNotEmpty) {
+          streams.add(
+            MediaStreamOption(
+              id: 'th_vid_1',
+              label: 'Threads HD Video (MP4)',
+              qualityLabel: '1080p HD MP4',
+              container: 'mp4',
+              category: StreamCategory.videoWithAudio,
+              downloadUrl: _unescapeHtml(ogVideo),
+            ),
+          );
+        }
+
+        // Also scan for multiple video_versions in embedded JSON
+        final vidMatches = RegExp(
+          r'"video_versions"\s*:\s*\[\s*\{[^}]*"url"\s*:\s*"([^"]+)"',
+        ).allMatches(html);
+        var slideNo = 1;
+        for (final m in vidMatches) {
+          final vUrl = _cleanEscapedJsonUrl(m.group(1)!);
+          if (vUrl.startsWith('http') &&
+              !streams.any((s) => s.downloadUrl == vUrl)) {
+            streams.add(
+              MediaStreamOption(
+                id: 'th_json_vid_$slideNo',
+                label: slideNo == 1
+                    ? 'Threads HD Video'
+                    : 'Slide $slideNo Video',
+                qualityLabel:
+                    slideNo == 1 ? '1080p HD MP4' : 'Slide $slideNo • MP4',
+                container: 'mp4',
+                category: StreamCategory.videoWithAudio,
+                downloadUrl: vUrl,
+                slideIndex: slideNo,
+              ),
+            );
+            slideNo++;
+          }
+        }
+
+        if (ogImage.isNotEmpty) {
+          streams.add(
+            MediaStreamOption(
+              id: 'th_cover',
+              label: streams.isEmpty ? 'Threads HD Photo' : 'Cover Image',
+              qualityLabel: 'HD JPG',
+              container: 'jpg',
+              category: streams.isEmpty
+                  ? StreamCategory.imageSlide
+                  : StreamCategory.thumbnailCover,
+              downloadUrl: _unescapeHtml(ogImage),
+            ),
+          );
+        }
+
+        if (streams.isNotEmpty) {
+          return ExtractedMediaDetails(
+            id: 'th_${DateTime.now().millisecondsSinceEpoch}',
+            platform: MediaPlatform.threads,
+            sourceUrl: url,
+            title: _buildConciseTitle(
+              ogDesc.isNotEmpty ? ogDesc : ogTitle,
+              fallback: 'Threads Media',
+            ),
+            author: author,
+            description: ogDesc,
+            thumbnailUrl: _unescapeHtml(ogImage),
+            durationLabel:
+                streams.any((s) => s.isVideo) ? 'THREADS • HD' : 'PHOTO',
+            streams: streams,
+            detectedFromShare: detectedFromShare,
+          );
+        }
+      }
+    } catch (_) {
+    } finally {
+      client.close();
+      _activeClient = null;
+    }
+
+    throw const SocketException(
+      'Could not extract media from this Threads link. Make sure the post is public and tap Retry.',
+    );
+  }
+
+  Future<ExtractedMediaDetails> _extractBluesky(
+    String url, {
+    required bool detectedFromShare,
+  }) async {
+    final match = RegExp(
+      r'bsky\.app/profile/([^/?#]+)/post/([A-Za-z0-9]+)',
+      caseSensitive: false,
+    ).firstMatch(url);
+
+    if (match != null) {
+      final actor = match.group(1)!;
+      final rkey = match.group(2)!;
+      final client = _clientFactory();
+      _activeClient = client;
+      try {
+        final atUri = Uri.encodeComponent('at://$actor/app.bsky.feed.post/$rkey');
+        final apiUri = Uri.parse(
+          'https://public.api.bsky.app/xrpc/app.bsky.feed.getPostThread?uri=$atUri&depth=0',
+        );
+        final res = await client
+            .get(apiUri, headers: {'User-Agent': _browserUserAgent})
+            .timeout(const Duration(seconds: 10));
+        if (res.statusCode == 200) {
+          final decoded = jsonDecode(res.body) as Map<String, dynamic>;
+          final post = (decoded['thread'] as Map<String, dynamic>?)?['post']
+              as Map<String, dynamic>?;
+          if (post != null) {
+            final authorMap =
+                post['author'] as Map<String, dynamic>? ?? const {};
+            final did = authorMap['did'] as String? ?? '';
+            final handle = authorMap['handle'] as String? ?? actor;
+            final record =
+                post['record'] as Map<String, dynamic>? ?? const {};
+            final text = (record['text'] as String?)?.trim() ?? '';
+            final embed = post['embed'] as Map<String, dynamic>? ?? const {};
+
+            final streams = <MediaStreamOption>[];
+            String thumb = (embed['thumbnail'] as String?) ?? '';
+
+            // Check direct blob video CID in record.embed.video.ref.$link
+            final rawEmbed =
+                record['embed'] as Map<String, dynamic>? ?? const {};
+            final videoBlob =
+                (rawEmbed['video'] ?? (rawEmbed['media'] as Map<String, dynamic>?)?['video'])
+                    as Map<String, dynamic>?;
+            final cid = ((videoBlob?['ref'] as Map<String, dynamic>?)?[r'$link']
+                    as String?) ??
+                (embed['cid'] as String? ?? '');
+            if (did.isNotEmpty && cid.isNotEmpty) {
+              final directBlobUrl =
+                  'https://bsky.social/xrpc/com.atproto.sync.getBlob?did=${Uri.encodeComponent(did)}&cid=${Uri.encodeComponent(cid)}';
+              streams.add(
+                MediaStreamOption(
+                  id: 'bs_vid_$rkey',
+                  label: 'Bluesky Original HD Video',
+                  qualityLabel: 'Original MP4',
+                  container: 'mp4',
+                  category: StreamCategory.videoWithAudio,
+                  downloadUrl: directBlobUrl,
+                ),
+              );
+            }
+
+            final images = (embed['images'] ??
+                    (embed['media'] as Map<String, dynamic>?)?['images'])
+                as List<dynamic>?;
+            if (images != null) {
+              for (var i = 0; i < images.length; i++) {
+                final img = images[i];
+                if (img is! Map<String, dynamic>) continue;
+                final fullsize = (img['fullsize'] as String?)?.trim() ?? '';
+                if (fullsize.isEmpty) continue;
+                if (thumb.isEmpty) thumb = (img['thumb'] as String?) ?? fullsize;
+                final slideNo = i + 1;
+                streams.add(
+                  MediaStreamOption(
+                    id: 'bs_img_$slideNo',
+                    label: images.length > 1
+                        ? 'Bluesky Photo #$slideNo'
+                        : 'Bluesky HD Photo',
+                    qualityLabel: images.length > 1
+                        ? 'Slide $slideNo • HD JPG'
+                        : 'Original HD JPG',
+                    container: 'jpg',
+                    category: StreamCategory.imageSlide,
+                    downloadUrl: fullsize,
+                    slideIndex: slideNo,
+                  ),
+                );
+              }
+            }
+
+            if (thumb.isNotEmpty && streams.any((s) => s.isVideo)) {
+              streams.add(
+                MediaStreamOption(
+                  id: 'bs_thumb_$rkey',
+                  label: 'Video Thumbnail',
+                  qualityLabel: 'Cover JPG',
+                  container: 'jpg',
+                  category: StreamCategory.thumbnailCover,
+                  downloadUrl: thumb,
+                ),
+              );
+            }
+
+            if (streams.isNotEmpty) {
+              return ExtractedMediaDetails(
+                id: 'bs_$rkey',
+                platform: MediaPlatform.bluesky,
+                sourceUrl: url,
+                title: _buildConciseTitle(text, fallback: 'Bluesky Post'),
+                author: '@$handle',
+                description: text,
+                thumbnailUrl: thumb,
+                durationLabel:
+                    streams.any((s) => s.isVideo) ? 'Video' : 'Photo',
+                streams: streams,
+                detectedFromShare: detectedFromShare,
+              );
+            }
+          }
+        }
+      } catch (_) {
+      } finally {
+        client.close();
+        _activeClient = null;
+      }
+    }
+
+    return _extractGenericWebMedia(
+      url,
+      platform: MediaPlatform.bluesky,
+      detectedFromShare: detectedFromShare,
+    );
+  }
+
+  Future<ExtractedMediaDetails> _extractPinterest(
+    String url, {
+    required bool detectedFromShare,
+  }) async {
+    final client = _clientFactory();
+    _activeClient = client;
+    try {
+      final fetched = await _fetchHtmlFollowingRedirects(
+        client,
+        url,
+        headers: const {
+          'User-Agent': _browserUserAgent,
+          'Accept': 'text/html,application/xhtml+xml',
+        },
+      );
+      final html = fetched.body;
+      if (html.isNotEmpty) {
+        final mp4Matches = RegExp(
+          r'https://v1\.pinimg\.com/videos/[^"\\\s]+\.mp4',
+        ).allMatches(html);
+        final seenMp4 = <String>{};
+        final streams = <MediaStreamOption>[];
+        for (final m in mp4Matches) {
+          final vUrl = _cleanEscapedJsonUrl(m.group(0)!);
+          if (!seenMp4.add(vUrl)) continue;
+          final is720 = vUrl.contains('720w') || vUrl.contains('720p');
+          streams.add(
+            MediaStreamOption(
+              id: 'pin_vid_${streams.length + 1}',
+              label: is720 ? 'Pinterest 720p HD Video' : 'Pinterest MP4 Video',
+              qualityLabel: is720 ? '720p HD MP4' : 'HD MP4',
+              container: 'mp4',
+              category: StreamCategory.videoWithAudio,
+              downloadUrl: vUrl,
+            ),
+          );
+        }
+
+        final ogVideo = _extractMetaContent(html, 'og:video:secure_url') ??
+            _extractMetaContent(html, 'og:video');
+        if (streams.isEmpty &&
+            ogVideo != null &&
+            ogVideo.toLowerCase().contains('.mp4')) {
+          streams.add(
+            MediaStreamOption(
+              id: 'pin_og_vid',
+              label: 'Pinterest HD Video',
+              qualityLabel: 'HD MP4',
+              container: 'mp4',
+              category: StreamCategory.videoWithAudio,
+              downloadUrl: _unescapeHtml(ogVideo),
+            ),
+          );
+        }
+
+        final ogImage = _extractMetaContent(html, 'og:image') ?? '';
+        final origImgMatch = RegExp(
+          r'https://i\.pinimg\.com/originals/[^"\\\s]+\.(?:jpg|jpeg|png)',
+        ).firstMatch(html);
+        final bestImg = origImgMatch?.group(0) ?? _unescapeHtml(ogImage);
+
+        if (bestImg.isNotEmpty) {
+          streams.add(
+            MediaStreamOption(
+              id: 'pin_img',
+              label: streams.isEmpty
+                  ? 'Pinterest Original HD Pin'
+                  : 'Pin Cover Image',
+              qualityLabel: 'Original HD JPG',
+              container: 'jpg',
+              category: streams.isEmpty
+                  ? StreamCategory.imageSlide
+                  : StreamCategory.thumbnailCover,
+              downloadUrl: bestImg,
+            ),
+          );
+        }
+
+        if (streams.isNotEmpty) {
+          final ogTitle =
+              sanitizeMetadataText(_extractMetaContent(html, 'og:title'));
+          final ogDesc =
+              sanitizeMetadataText(_extractMetaContent(html, 'og:description'));
+          return ExtractedMediaDetails(
+            id: 'pin_${DateTime.now().millisecondsSinceEpoch}',
+            platform: MediaPlatform.pinterest,
+            sourceUrl: url,
+            title: _buildConciseTitle(ogTitle, fallback: 'Pinterest Pin'),
+            author: 'Pinterest',
+            description: ogDesc.isNotEmpty ? ogDesc : ogTitle,
+            thumbnailUrl: bestImg,
+            durationLabel:
+                streams.any((s) => s.isVideo) ? 'VIDEO PIN' : 'HD PIN',
+            streams: streams,
+            detectedFromShare: detectedFromShare,
+          );
+        }
+      }
+    } catch (_) {
+    } finally {
+      client.close();
+      _activeClient = null;
+    }
+
+    throw const SocketException(
+      'Could not extract media from this Pinterest link. Make sure the Pin is public and tap Retry.',
+    );
+  }
+
+  Future<ExtractedMediaDetails> _extractLinkedIn(
+    String url, {
+    required bool detectedFromShare,
+  }) async {
+    final client = _clientFactory();
+    _activeClient = client;
+    try {
+      final fetched = await _fetchHtmlFollowingRedirects(
+        client,
+        url,
+        headers: const {
+          'User-Agent': _browserUserAgent,
+          'Accept': 'text/html,application/xhtml+xml',
+        },
+      );
+      final html = fetched.body;
+      if (html.isNotEmpty) {
+        final streams = <MediaStreamOption>[];
+        final dataSourcesMatch = RegExp(
+          r'data-sources="([^"]+)"',
+          caseSensitive: false,
+        ).firstMatch(html);
+        if (dataSourcesMatch != null) {
+          final rawJson = _unescapeHtml(dataSourcesMatch.group(1)!);
+          try {
+            final parsed = jsonDecode(rawJson);
+            if (parsed is List) {
+              final items = parsed
+                  .whereType<Map<String, dynamic>>()
+                  .where((m) => (m['src'] as String? ?? '').startsWith('http'))
+                  .toList()
+                ..sort(
+                  (a, b) => ((b['data-bitrate'] as num?)?.toInt() ?? 0)
+                      .compareTo((a['data-bitrate'] as num?)?.toInt() ?? 0),
+                );
+              for (var i = 0; i < items.length; i++) {
+                final src = items[i]['src'] as String;
+                final br = ((items[i]['data-bitrate'] as num?)?.toInt() ?? 0) ~/
+                    1000;
+                streams.add(
+                  MediaStreamOption(
+                    id: 'in_vid_$i',
+                    label: i == 0
+                        ? 'LinkedIn Best HD Video'
+                        : 'LinkedIn SD Video',
+                    qualityLabel:
+                        br > 0 ? '${br}kbps MP4' : (i == 0 ? 'HD MP4' : 'SD MP4'),
+                    container: 'mp4',
+                    category: StreamCategory.videoWithAudio,
+                    downloadUrl: src,
+                  ),
+                );
+              }
+            }
+          } catch (_) {}
+        }
+
+        final ogVideo = _extractMetaContent(html, 'og:video:secure_url') ??
+            _extractMetaContent(html, 'og:video') ??
+            _extractJsonFieldUrl(html, const ['contentUrl']);
+        if (streams.isEmpty && ogVideo != null && ogVideo.startsWith('http')) {
+          streams.add(
+            MediaStreamOption(
+              id: 'in_og_vid',
+              label: 'LinkedIn HD Video',
+              qualityLabel: 'HD MP4',
+              container: 'mp4',
+              category: StreamCategory.videoWithAudio,
+              downloadUrl: _unescapeHtml(ogVideo),
+            ),
+          );
+        }
+
+        final ogImage = _extractMetaContent(html, 'og:image') ?? '';
+        if (ogImage.isNotEmpty) {
+          streams.add(
+            MediaStreamOption(
+              id: 'in_cover',
+              label: 'Post Cover Image',
+              qualityLabel: 'HD Cover JPG',
+              container: 'jpg',
+              category: StreamCategory.thumbnailCover,
+              downloadUrl: _unescapeHtml(ogImage),
+            ),
+          );
+        }
+
+        if (streams.any((s) => s.isVideo)) {
+          final ogTitle =
+              sanitizeMetadataText(_extractMetaContent(html, 'og:title'));
+          final ogDesc =
+              sanitizeMetadataText(_extractMetaContent(html, 'og:description'));
+          return ExtractedMediaDetails(
+            id: 'in_${DateTime.now().millisecondsSinceEpoch}',
+            platform: MediaPlatform.linkedin,
+            sourceUrl: url,
+            title: _buildConciseTitle(ogTitle, fallback: 'LinkedIn Video'),
+            author: 'LinkedIn Post',
+            description: ogDesc,
+            thumbnailUrl: _unescapeHtml(ogImage),
+            durationLabel: 'LINKEDIN • MP4',
+            streams: streams,
+            detectedFromShare: detectedFromShare,
+          );
+        }
+      }
+    } catch (_) {
+    } finally {
+      client.close();
+      _activeClient = null;
+    }
+
+    throw const SocketException(
+      'Could not extract video from this LinkedIn link. Make sure the post is public and tap Retry.',
+    );
+  }
+
+  Future<ExtractedMediaDetails> _extractDailymotion(
+    String url, {
+    required bool detectedFromShare,
+  }) async {
+    final idMatch = RegExp(
+      r'(?:dailymotion\.com/video/|dai\.ly/)([A-Za-z0-9]+)',
+      caseSensitive: false,
+    ).firstMatch(url);
+    final videoId = idMatch?.group(1) ?? '';
+    if (videoId.isNotEmpty) {
+      final client = _clientFactory();
+      _activeClient = client;
+      try {
+        final metaUri = Uri.parse(
+          'https://www.dailymotion.com/player/metadata/video/$videoId',
+        );
+        final res = await client
+            .get(metaUri, headers: {'User-Agent': _browserUserAgent})
+            .timeout(const Duration(seconds: 10));
+        if (res.statusCode == 200) {
+          final data = jsonDecode(res.body) as Map<String, dynamic>;
+          final title = (data['title'] as String?)?.trim() ?? 'Dailymotion Video';
+          final owner =
+              ((data['owner'] as Map<String, dynamic>?)?['screenname']
+                      as String?) ??
+                  'Dailymotion';
+          final durationSecs = (data['duration'] as num?)?.toInt() ?? 0;
+          final posters = data['posters'] as Map<String, dynamic>? ?? const {};
+          final thumb = (posters['1080'] ??
+                  posters['720'] ??
+                  posters['480'] ??
+                  data['poster_url'] ??
+                  '')
+              .toString();
+
+          final qualities =
+              data['qualities'] as Map<String, dynamic>? ?? const {};
+          final streams = <MediaStreamOption>[];
+          for (final qKey in ['1080', '720', '480', '380', '240']) {
+            final entries = qualities[qKey];
+            if (entries is List) {
+              for (final entry in entries) {
+                if (entry is Map<String, dynamic>) {
+                  final type = (entry['type'] as String? ?? '').toLowerCase();
+                  final sUrl = (entry['url'] as String? ?? '').trim();
+                  if (sUrl.isNotEmpty && type.contains('mp4')) {
+                    streams.add(
+                      MediaStreamOption(
+                        id: 'dm_${qKey}p',
+                        label: 'Dailymotion ${qKey}p Video',
+                        qualityLabel: '${qKey}p MP4',
+                        container: 'mp4',
+                        category: StreamCategory.videoWithAudio,
+                        downloadUrl: sUrl,
+                        durationSeconds: durationSecs,
+                      ),
+                    );
+                  }
+                }
+              }
+            }
+          }
+          if (thumb.isNotEmpty) {
+            streams.add(
+              MediaStreamOption(
+                id: 'dm_cover_$videoId',
+                label: 'HD Poster Cover',
+                qualityLabel: 'HD Cover JPG',
+                container: 'jpg',
+                category: StreamCategory.thumbnailCover,
+                downloadUrl: thumb,
+              ),
+            );
+          }
+          if (streams.any((s) => s.isVideo)) {
+            return ExtractedMediaDetails(
+              id: 'dm_$videoId',
+              platform: MediaPlatform.dailymotion,
+              sourceUrl: url,
+              title: title,
+              author: owner,
+              description: title,
+              thumbnailUrl: thumb,
+              durationLabel: durationSecs > 0
+                  ? _formatDuration(Duration(seconds: durationSecs))
+                  : 'Video',
+              streams: streams,
+              detectedFromShare: detectedFromShare,
+            );
+          }
+        }
+      } catch (_) {
+      } finally {
+        client.close();
+        _activeClient = null;
+      }
+    }
+
+    return _extractGenericWebMedia(
+      url,
+      platform: MediaPlatform.dailymotion,
+      detectedFromShare: detectedFromShare,
+    );
+  }
+
+  static List<MediaStreamOption> _parseInnerTubeCaptions(
+    String videoId,
+    Object? rawCaptionsObj,
+  ) {
+    if (rawCaptionsObj is! Map<String, dynamic>) return const [];
+    final renderer = rawCaptionsObj['playerCaptionsTracklistRenderer'];
+    if (renderer is! Map<String, dynamic>) return const [];
+    final tracks = renderer['captionTracks'];
+    if (tracks is! List) return const [];
+
+    final results = <MediaStreamOption>[];
+    final seenCodes = <String>{};
+    for (final raw in tracks) {
+      if (raw is! Map<String, dynamic>) continue;
+      final baseUrl = (raw['baseUrl'] as String?)?.trim() ?? '';
+      if (baseUrl.isEmpty) continue;
+      final langCode = (raw['languageCode'] as String?)?.trim() ?? 'en';
+      final isAuto = (raw['kind'] as String?) == 'asr';
+      final dedupeKey = isAuto ? '${langCode}_auto' : langCode;
+      if (!seenCodes.add(dedupeKey)) continue;
+
+      String langName = langCode.toUpperCase();
+      final nameObj = raw['name'];
+      if (nameObj is Map<String, dynamic>) {
+        final simple = nameObj['simpleText'] as String?;
+        final runs = nameObj['runs'] as List<dynamic>?;
+        if (simple != null && simple.trim().isNotEmpty) {
+          langName = simple.trim();
+        } else if (runs != null &&
+            runs.isNotEmpty &&
+            runs.first is Map<String, dynamic>) {
+          langName =
+              ((runs.first as Map<String, dynamic>)['text'] as String?)
+                      ?.trim() ??
+                  langName;
+        }
+      }
+
+      final vttUrl = baseUrl.contains('fmt=')
+          ? baseUrl.replaceAll(RegExp(r'fmt=[^&]+'), 'fmt=vtt')
+          : '$baseUrl&fmt=vtt';
+      results.add(
+        MediaStreamOption(
+          id: 'yt_sub_${videoId}_$dedupeKey',
+          label: 'Subtitles • $langName',
+          qualityLabel: '$langName VTT',
+          container: 'vtt',
+          category: StreamCategory.subtitleCaption,
+          downloadUrl: vttUrl,
+          languageCode: langCode,
+        ),
+      );
+      if (results.length >= 6) break;
+    }
+    return results;
+  }
+
+  Future<(String?, List<PlaylistVideoEntry>)> _tryFetchYouTubePlaylistEntries(
+    String playlistId,
+  ) async {
+    try {
+      final playlist = await _yt.playlists
+          .get(playlistId)
+          .timeout(const Duration(seconds: 6));
+      final videos = await _yt.playlists
+          .getVideos(playlist.id)
+          .take(25)
+          .toList()
+          .timeout(const Duration(seconds: 8));
+      final entries = videos
+          .map(
+            (v) => PlaylistVideoEntry(
+              videoId: v.id.value,
+              title: v.title,
+              author: v.author,
+              durationLabel: _formatDuration(v.duration),
+              thumbnailUrl: 'https://i.ytimg.com/vi/${v.id.value}/hqdefault.jpg',
+              watchUrl: 'https://www.youtube.com/watch?v=${v.id.value}',
+            ),
+          )
+          .toList();
+      if (entries.isNotEmpty) {
+        return (playlist.title, entries);
+      }
+    } catch (_) {}
+
+    for (final baseUrl in _fallbackInvidiousNodes) {
+      final client = _clientFactory();
+      try {
+        final res = await client
+            .get(Uri.parse('$baseUrl/api/v1/playlists/$playlistId'))
+            .timeout(const Duration(seconds: 6));
+        if (res.statusCode != 200) continue;
+        final data = jsonDecode(res.body);
+        if (data is! Map<String, dynamic>) continue;
+        final title = (data['title'] as String?)?.trim();
+        final videos = data['videos'] as List<dynamic>? ?? const [];
+        final entries = <PlaylistVideoEntry>[];
+        for (final raw in videos.take(25)) {
+          if (raw is! Map<String, dynamic>) continue;
+          final vid = (raw['videoId'] as String?)?.trim() ?? '';
+          if (vid.isEmpty) continue;
+          final secs = _parseIntAny(raw['lengthSeconds']);
+          entries.add(
+            PlaylistVideoEntry(
+              videoId: vid,
+              title: (raw['title'] as String?)?.trim() ?? 'YouTube Video',
+              author: (raw['author'] as String?)?.trim() ?? 'YouTube',
+              durationLabel: secs > 0
+                  ? _formatDuration(Duration(seconds: secs))
+                  : 'Video',
+              thumbnailUrl: 'https://i.ytimg.com/vi/$vid/hqdefault.jpg',
+              watchUrl: 'https://www.youtube.com/watch?v=$vid',
+            ),
+          );
+        }
+        if (entries.isNotEmpty) {
+          return (title, entries);
+        }
+      } catch (_) {
+      } finally {
+        client.close();
+      }
+    }
+    return (null, const <PlaylistVideoEntry>[]);
+  }
+
+  Future<ExtractedMediaDetails> _extractYouTubePlaylist(
+    String url, {
+    required String playlistId,
+    required bool detectedFromShare,
+  }) async {
+    final (plTitle, entries) =
+        await _tryFetchYouTubePlaylistEntries(playlistId);
+    if (entries.isEmpty) {
+      throw const SocketException(
+        'Could not load videos from this YouTube playlist. Make sure the playlist is public and tap Retry.',
+      );
+    }
+
+    // Also extract the first video's streams so immediate preview/download works seamlessly
+    ExtractedMediaDetails? firstVideoMedia;
+    try {
+      firstVideoMedia = await _extractYouTube(
+        entries.first.watchUrl,
+        detectedFromShare: detectedFromShare,
+      );
+    } catch (_) {}
+
+    final title = (plTitle != null && plTitle.isNotEmpty)
+        ? plTitle
+        : 'YouTube Playlist (${entries.length} videos)';
+    return ExtractedMediaDetails(
+      id: 'yt_pl_$playlistId',
+      platform: MediaPlatform.youtube,
+      sourceUrl: url,
+      title: title,
+      author: entries.first.author,
+      description: 'Playlist with ${entries.length} videos ready for batch queueing.',
+      thumbnailUrl: entries.first.thumbnailUrl,
+      durationLabel: '${entries.length} VIDEOS',
+      streams: firstVideoMedia?.streams ??
+          [
+            MediaStreamOption(
+              id: 'yt_pl_thumb_${entries.first.videoId}',
+              label: 'Playlist Cover',
+              qualityLabel: 'Cover JPG',
+              container: 'jpg',
+              category: StreamCategory.thumbnailCover,
+              downloadUrl: entries.first.thumbnailUrl,
+            ),
+          ],
+      detectedFromShare: detectedFromShare,
+      playlistTitle: title,
+      playlistEntries: entries,
     );
   }
 
@@ -2288,12 +3583,13 @@ class UniversalExtractorService {
   }) async {
     _cancelRequested = false;
 
-    final isYouTubeStream = stream.ytVideoId != null ||
-        (Uri.tryParse(stream.downloadUrl)
-                ?.host
-                .toLowerCase()
-                .endsWith('googlevideo.com') ??
-            false);
+    final isYouTubeStream = !stream.isSubtitle &&
+        (stream.ytVideoId != null ||
+            (Uri.tryParse(stream.downloadUrl)
+                    ?.host
+                    .toLowerCase()
+                    .endsWith('googlevideo.com') ??
+                false));
     if (isYouTubeStream) {
       return _downloadYouTubeStreamToFile(
         stream: stream,
@@ -3199,6 +4495,7 @@ class _YouTubeMeta {
     required this.thumbnailUrl,
     required this.lengthSeconds,
     required this.durationLabel,
+    this.captionStreams = const [],
   });
 
   final String title;
@@ -3207,4 +4504,5 @@ class _YouTubeMeta {
   final String thumbnailUrl;
   final int lengthSeconds;
   final String durationLabel;
+  final List<MediaStreamOption> captionStreams;
 }

@@ -13,6 +13,8 @@ class UniversalStorageService {
     'dev.sivaprasadnk.universal_video_downloader_mobile/native_media',
   );
   static const String _indexFileName = 'omnisave_library_index.json';
+  static const String _prefsFileName = 'omnisave_preferences.json';
+  static const String _historyFileName = 'omnisave_extraction_history.json';
   static const String galleryAlbumName = 'SP Video Downloader';
 
   final Map<String, String> _videoThumbCache = {};
@@ -41,6 +43,79 @@ class UniversalStorageService {
     }
   }
 
+  Future<StudioPreferences> loadPreferences() async {
+    try {
+      final dir = await getLibraryDirectory();
+      final file = File('${dir.path}/$_prefsFileName');
+      if (!await file.exists()) return const StudioPreferences();
+      final raw = jsonDecode(await file.readAsString());
+      if (raw is Map<String, dynamic>) {
+        return StudioPreferences.fromJson(raw);
+      }
+      return const StudioPreferences();
+    } catch (_) {
+      return const StudioPreferences();
+    }
+  }
+
+  Future<void> savePreferences(StudioPreferences prefs) async {
+    try {
+      final dir = await getLibraryDirectory();
+      final file = File('${dir.path}/$_prefsFileName');
+      await file.writeAsString(jsonEncode(prefs.toJson()));
+    } catch (_) {}
+  }
+
+  Future<List<RecentExtractionRecord>> loadExtractionHistory() async {
+    try {
+      final dir = await getLibraryDirectory();
+      final file = File('${dir.path}/$_historyFileName');
+      if (!await file.exists()) return const [];
+      final decoded = jsonDecode(await file.readAsString());
+      if (decoded is! List) return const [];
+      return decoded
+          .whereType<Map<String, dynamic>>()
+          .map(RecentExtractionRecord.fromJson)
+          .where((r) => r.sourceUrl.isNotEmpty)
+          .toList();
+    } catch (_) {
+      return const [];
+    }
+  }
+
+  Future<void> saveExtractionHistory(
+    List<RecentExtractionRecord> history,
+  ) async {
+    try {
+      final dir = await getLibraryDirectory();
+      final file = File('${dir.path}/$_historyFileName');
+      await file.writeAsString(
+        jsonEncode(history.map((e) => e.toJson()).toList()),
+      );
+    } catch (_) {}
+  }
+
+  Future<bool> isWifiConnected() async {
+    if (kIsWeb || !Platform.isAndroid) return true;
+    try {
+      final wifi = await _nativeChannel.invokeMethod<bool>('isWifiConnected');
+      return wifi ?? true;
+    } catch (_) {
+      return true;
+    }
+  }
+
+  Future<bool> enterPictureInPicture() async {
+    if (kIsWeb || !Platform.isAndroid) return false;
+    try {
+      final ok =
+          await _nativeChannel.invokeMethod<bool>('enterPictureInPicture');
+      return ok ?? false;
+    } catch (_) {
+      return false;
+    }
+  }
+
   Future<Map<String, dynamic>?> getActiveBackgroundDownload() async {
     if (!supportsNativeBackgroundDownload) return null;
     try {
@@ -57,6 +132,7 @@ class UniversalStorageService {
   Future<bool> startNativeBackgroundDownload({
     required ExtractedMediaDetails media,
     required MediaStreamOption stream,
+    bool saveToGallery = true,
   }) async {
     if (!supportsNativeBackgroundDownload) return false;
     final libDir = await getLibraryDirectory();
@@ -85,6 +161,7 @@ class UniversalStorageService {
       'requestHeaders': stream.requestHeaders,
       'libraryDirPath': libDir.path,
       'tempWorkDirPath': workDir.path,
+      'saveToGallery': saveToGallery,
       if (paired != null)
         'pairedAudio': <String, dynamic>{
           'id': paired.id,
@@ -119,6 +196,21 @@ class UniversalStorageService {
       await libDir.create(recursive: true);
     }
     return libDir;
+  }
+
+  Future<Directory> getVaultDirectory() async {
+    final baseDir = await getApplicationDocumentsDirectory();
+    final vaultDir = Directory('${baseDir.path}/omnisave_vault');
+    if (!await vaultDir.exists()) {
+      await vaultDir.create(recursive: true);
+    }
+    final nomedia = File('${vaultDir.path}/.nomedia');
+    if (!await nomedia.exists()) {
+      try {
+        await nomedia.writeAsString('');
+      } catch (_) {}
+    }
+    return vaultDir;
   }
 
   Future<Directory> getTempWorkDirectory() async {
@@ -169,6 +261,7 @@ class UniversalStorageService {
     required File tempFile,
     required ExtractedMediaDetails media,
     required MediaStreamOption stream,
+    bool saveToGallery = true,
   }) async {
     final libDir = await getLibraryDirectory();
     final safeBase = sanitizeFileName(
@@ -189,7 +282,7 @@ class UniversalStorageService {
     final sizeBytes = await savedFile.length();
     var savedToGallery = false;
 
-    if (!kIsWeb && (Platform.isAndroid || Platform.isIOS)) {
+    if (saveToGallery && !kIsWeb && (Platform.isAndroid || Platform.isIOS)) {
       try {
         if (ext == 'mp4' || ext == 'mov') {
           await Gal.putVideo(savedFile.path, album: galleryAlbumName);
@@ -213,6 +306,8 @@ class UniversalStorageService {
           'mp3' => 'audio/mpeg',
           'jpg' || 'jpeg' => 'image/jpeg',
           'png' => 'image/png',
+          'vtt' => 'text/vtt',
+          'srt' => 'application/x-subrip',
           _ => 'application/octet-stream',
         };
         publicDownloadsUri = await _nativeChannel.invokeMethod<String>(
@@ -261,16 +356,321 @@ class UniversalStorageService {
   Future<List<SavedUniversalMediaRecord>> deleteRecord(
     SavedUniversalMediaRecord record,
   ) async {
-    try {
-      final f = File(record.filePath);
-      if (await f.exists()) {
-        await f.delete();
-      }
-    } catch (_) {}
+    return deleteRecordsBatch({record.id});
+  }
+
+  Future<List<SavedUniversalMediaRecord>> deleteRecordsBatch(
+    Set<String> recordIds,
+  ) async {
     final existing = await loadSavedRecords();
-    final updated = existing.where((r) => r.id != record.id).toList();
+    for (final r in existing) {
+      if (recordIds.contains(r.id)) {
+        try {
+          final f = File(r.filePath);
+          if (await f.exists()) {
+            await f.delete();
+          }
+        } catch (_) {}
+      }
+    }
+    final updated =
+        existing.where((r) => !recordIds.contains(r.id)).toList();
     await _saveIndex(updated);
     return updated;
+  }
+
+  Future<List<SavedUniversalMediaRecord>> toggleRecordFavorite(
+    String recordId,
+  ) async {
+    final existing = await loadSavedRecords();
+    final updated = existing
+        .map(
+          (r) => r.id == recordId ? r.copyWith(isFavorite: !r.isFavorite) : r,
+        )
+        .toList();
+    await _saveIndex(updated);
+    return updated;
+  }
+
+  Future<List<SavedUniversalMediaRecord>> renameRecord(
+    String recordId,
+    String newTitle,
+  ) async {
+    final cleaned = newTitle.trim();
+    if (cleaned.isEmpty) return loadSavedRecords();
+    final existing = await loadSavedRecords();
+    final updated = existing
+        .map((r) => r.id == recordId ? r.copyWith(title: cleaned) : r)
+        .toList();
+    await _saveIndex(updated);
+    return updated;
+  }
+
+  Future<List<SavedUniversalMediaRecord>> setRecordsVaulted(
+    Set<String> recordIds, {
+    required bool toVault,
+  }) async {
+    final existing = await loadSavedRecords();
+    Directory? targetDir;
+    try {
+      targetDir = toVault
+          ? await getVaultDirectory()
+          : await getLibraryDirectory();
+    } catch (_) {
+      targetDir = null;
+    }
+
+    final updated = <SavedUniversalMediaRecord>[];
+    for (final rec in existing) {
+      if (!recordIds.contains(rec.id) || rec.isVaulted == toVault) {
+        updated.add(rec);
+        continue;
+      }
+
+      var nextPath = rec.filePath;
+      if (targetDir != null && rec.filePath.isNotEmpty) {
+        try {
+          final src = File(rec.filePath);
+          if (await src.exists()) {
+            final baseName = rec.filePath.split(RegExp(r'[/\\]')).last;
+            final dest = File('${targetDir.path}/$baseName');
+            if (src.path != dest.path) {
+              await src.copy(dest.path);
+              await src.delete();
+              nextPath = dest.path;
+            }
+          }
+        } catch (_) {}
+      }
+      updated.add(
+        rec.copyWith(
+          filePath: nextPath,
+          isVaulted: toVault,
+          savedToGallery: toVault ? false : rec.savedToGallery,
+        ),
+      );
+    }
+
+    await _saveIndex(updated);
+    return updated;
+  }
+
+  /// Extracts the audio track from a downloaded video losslessly into an M4A record.
+  Future<SavedUniversalMediaRecord?> extractAudioFromSavedVideo(
+    SavedUniversalMediaRecord videoRecord,
+  ) async {
+    if (!videoRecord.isVideo) return null;
+    final srcFile = File(videoRecord.filePath);
+    if (!await srcFile.exists()) return null;
+
+    final libDir = videoRecord.isVaulted
+        ? await getVaultDirectory()
+        : await getLibraryDirectory();
+    final ts = DateTime.now().millisecondsSinceEpoch;
+    final safeBase = sanitizeFileName('${videoRecord.platform.shortTag}_${videoRecord.title}_audio');
+    final outPath = '${libDir.path}/${safeBase}_$ts.m4a';
+
+    final ok = await extractAudioTrackNative(
+      videoPath: videoRecord.filePath,
+      outputPath: outPath,
+    );
+    if (!ok || !await File(outPath).exists()) return null;
+
+    final outFile = File(outPath);
+    final sizeBytes = await outFile.length();
+
+    final audioRecord = SavedUniversalMediaRecord(
+      id: '${videoRecord.id}_aud_$ts',
+      platform: videoRecord.platform,
+      title: '${videoRecord.title} (Audio)',
+      author: videoRecord.author,
+      qualityLabel: 'Extracted HQ M4A',
+      container: 'M4A',
+      filePath: outPath,
+      thumbnailUrl: videoRecord.thumbnailUrl,
+      savedAt: DateTime.now(),
+      sizeBytes: sizeBytes,
+      savedToGallery: false,
+      sourceUrl: videoRecord.sourceUrl,
+      caption: videoRecord.caption,
+      isVaulted: videoRecord.isVaulted,
+    );
+
+    final existing = await loadSavedRecords();
+    final updated = [audioRecord, ...existing];
+    await _saveIndex(updated);
+    return audioRecord;
+  }
+
+  Future<bool> extractAudioTrackNative({
+    required String videoPath,
+    required String outputPath,
+  }) async {
+    if (kIsWeb || !Platform.isAndroid) return false;
+    try {
+      final ok = await _nativeChannel.invokeMethod<bool>(
+        'extractAudioFromVideo',
+        <String, dynamic>{
+          'videoPath': videoPath,
+          'outputPath': outputPath,
+        },
+      );
+      return ok == true && await File(outputPath).exists();
+    } catch (_) {
+      return false;
+    }
+  }
+
+  /// Trims a video record between [startMs] and [endMs] losslessly and adds it to Saved Library.
+  Future<SavedUniversalMediaRecord?> trimSavedVideoClip(
+    SavedUniversalMediaRecord videoRecord, {
+    required int startMs,
+    required int endMs,
+    String? clipSuffix,
+    bool saveToGallery = true,
+  }) async {
+    if (!videoRecord.isVideo || endMs <= startMs) return null;
+    final srcFile = File(videoRecord.filePath);
+    if (!await srcFile.exists()) return null;
+
+    final targetDir = videoRecord.isVaulted
+        ? await getVaultDirectory()
+        : await getLibraryDirectory();
+    final ts = DateTime.now().millisecondsSinceEpoch;
+    final ext = videoRecord.container.toLowerCase();
+    final safeBase = sanitizeFileName(
+      '${videoRecord.platform.shortTag}_${videoRecord.title}_clip',
+    );
+    final outPath = '${targetDir.path}/${safeBase}_$ts.$ext';
+
+    final ok = await trimVideoClipNative(
+      videoPath: videoRecord.filePath,
+      outputPath: outPath,
+      startMs: startMs,
+      endMs: endMs,
+      container: ext,
+    );
+    if (!ok || !await File(outPath).exists()) return null;
+
+    final outFile = File(outPath);
+    final sizeBytes = await outFile.length();
+    var savedToGal = false;
+    if (saveToGallery &&
+        !videoRecord.isVaulted &&
+        !kIsWeb &&
+        (Platform.isAndroid || Platform.isIOS) &&
+        (ext == 'mp4' || ext == 'mov')) {
+      try {
+        await Gal.putVideo(outPath, album: galleryAlbumName);
+        savedToGal = true;
+      } catch (_) {}
+    }
+
+    final durSec = ((endMs - startMs) / 1000).round();
+    final labelSuffix = clipSuffix ?? 'Clip ${durSec}s';
+    final thumb = await generateVideoThumbnail(outPath) ?? videoRecord.thumbnailUrl;
+
+    final trimmedRecord = SavedUniversalMediaRecord(
+      id: '${videoRecord.id}_trim_$ts',
+      platform: videoRecord.platform,
+      title: '${videoRecord.title} ($labelSuffix)',
+      author: videoRecord.author,
+      qualityLabel: '$labelSuffix • ${videoRecord.container}',
+      container: videoRecord.container,
+      filePath: outPath,
+      thumbnailUrl: thumb,
+      savedAt: DateTime.now(),
+      sizeBytes: sizeBytes,
+      savedToGallery: savedToGal,
+      sourceUrl: videoRecord.sourceUrl,
+      caption: videoRecord.caption,
+      isVaulted: videoRecord.isVaulted,
+    );
+
+    final existing = await loadSavedRecords();
+    final updated = [trimmedRecord, ...existing];
+    await _saveIndex(updated);
+    return trimmedRecord;
+  }
+
+  Future<bool> trimVideoClipNative({
+    required String videoPath,
+    required String outputPath,
+    required int startMs,
+    required int endMs,
+    required String container,
+  }) async {
+    if (kIsWeb || !Platform.isAndroid) return false;
+    try {
+      final ok = await _nativeChannel.invokeMethod<bool>(
+        'trimVideoClip',
+        <String, dynamic>{
+          'videoPath': videoPath,
+          'outputPath': outputPath,
+          'startMs': startMs,
+          'endMs': endMs,
+          'container': container,
+        },
+      );
+      return ok == true && await File(outputPath).exists();
+    } catch (_) {
+      return false;
+    }
+  }
+
+  /// Splits a long video into 30-second WhatsApp Status clips losslessly.
+  Future<List<SavedUniversalMediaRecord>> splitVideoForWhatsAppStatus(
+    SavedUniversalMediaRecord videoRecord, {
+    int segmentSeconds = 30,
+    bool saveToGallery = true,
+  }) async {
+    if (!videoRecord.isVideo) return const [];
+    final durationMs = await getLocalVideoDurationMs(videoRecord.filePath);
+    if (durationMs <= 0) return const [];
+
+    final segMs = segmentSeconds * 1000;
+    if (durationMs <= segMs) {
+      final single = await trimSavedVideoClip(
+        videoRecord,
+        startMs: 0,
+        endMs: durationMs,
+        clipSuffix: 'WA Part 1',
+        saveToGallery: saveToGallery,
+      );
+      return single != null ? [single] : const [];
+    }
+
+    final created = <SavedUniversalMediaRecord>[];
+    var part = 1;
+    for (var start = 0; start < durationMs && part <= 12; start += segMs) {
+      final end = (start + segMs > durationMs) ? durationMs : (start + segMs);
+      if (end - start < 1000) break;
+      final clip = await trimSavedVideoClip(
+        videoRecord,
+        startMs: start,
+        endMs: end,
+        clipSuffix: 'WA Part $part',
+        saveToGallery: saveToGallery,
+      );
+      if (clip != null) {
+        created.add(clip);
+      }
+      part++;
+    }
+    return created;
+  }
+
+  Future<int> getLocalVideoDurationMs(String videoPath) async {
+    if (kIsWeb || !Platform.isAndroid) return 0;
+    try {
+      final ms = await _nativeChannel.invokeMethod<int>(
+        'getVideoDurationMs',
+        <String, dynamic>{'videoPath': videoPath},
+      );
+      return ms ?? 0;
+    } catch (_) {
+      return 0;
+    }
   }
 
   /// Builds the caption text to include when sharing [record], omitting any platform label.
@@ -300,6 +700,20 @@ class UniversalStorageService {
         text: shareText,
       ),
     );
+  }
+
+  Future<void> shareMultipleRecords(
+    List<SavedUniversalMediaRecord> records,
+  ) async {
+    final xfiles = <XFile>[];
+    for (final rec in records) {
+      final file = File(rec.filePath);
+      if (await file.exists()) {
+        xfiles.add(XFile(file.path));
+      }
+    }
+    if (xfiles.isEmpty) return;
+    await SharePlus.instance.share(ShareParams(files: xfiles));
   }
 
   Future<bool> supportsAv1Muxing() async {
@@ -370,7 +784,8 @@ class UniversalStorageService {
         );
       }
       final hasAccess = (raw['hasAccess'] as bool?) ?? false;
-      final requiresSafGrant = (raw['requiresSafGrant'] as bool?) ?? !hasAccess;
+      final requiresSafGrant =
+          (raw['requiresSafGrant'] as bool?) ?? !hasAccess;
       final rawItems = (raw['items'] as List<dynamic>?) ?? const [];
       final items = <WhatsAppStatusMediaItem>[];
       for (final item in rawItems) {

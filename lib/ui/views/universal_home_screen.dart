@@ -14,7 +14,8 @@ enum _StreamFilterCategory {
   all('All Streams'),
   video('Video + Audio'),
   audio('Audio Only'),
-  image('Images');
+  image('Images'),
+  subtitles('Subtitles');
 
   const _StreamFilterCategory(this.label);
   final String label;
@@ -38,6 +39,7 @@ class _UniversalHomeScreenState extends State<UniversalHomeScreen>
     with WidgetsBindingObserver {
   final GlobalKey<ScaffoldState> _scaffoldKey = GlobalKey<ScaffoldState>();
   final TextEditingController _urlController = TextEditingController();
+  final TextEditingController _librarySearchController = TextEditingController();
   int _selectedTabIndex = 0;
   MediaPlatform? _liveTypedPlatform;
   bool _hasUrlText = false;
@@ -77,6 +79,7 @@ class _UniversalHomeScreenState extends State<UniversalHomeScreen>
     widget.viewModel.removeListener(_onViewModelChanged);
     _urlController.removeListener(_onUrlChanged);
     _urlController.dispose();
+    _librarySearchController.dispose();
     super.dispose();
   }
 
@@ -189,6 +192,7 @@ class _UniversalHomeScreenState extends State<UniversalHomeScreen>
           onOpenSettings: () => showStudioSettingsSheet(context, vm),
           onCheckForUpdates: () => _handleCheckForUpdates(context, vm),
           onRateApp: () => _handleRateApp(context, vm),
+          onOpenVault: () => _handleOpenPrivateVault(context, vm),
           onOpenWhatsAppStatus: () {
             Navigator.of(context).push(
               MaterialPageRoute<void>(
@@ -200,6 +204,20 @@ class _UniversalHomeScreenState extends State<UniversalHomeScreen>
         appBar: AppBar(
           leadingWidth: 52,
           titleSpacing: 4,
+          actions: [
+            Padding(
+              padding: const EdgeInsets.only(right: 10),
+              child: Center(
+                child: StudioIconAction(
+                  key: const ValueKey('appbar_settings_btn'),
+                  icon: Icons.tune_rounded,
+                  tooltip: 'Settings',
+                  size: 36,
+                  onTap: () => showStudioSettingsSheet(context, vm),
+                ),
+              ),
+            ),
+          ],
           bottom: PreferredSize(
             preferredSize: const Size.fromHeight(1),
             child: Container(height: 1, color: palette.border),
@@ -304,6 +322,7 @@ class _UniversalHomeScreenState extends State<UniversalHomeScreen>
     StudioPalette palette,
   ) {
     return ListView(
+      cacheExtent: 1000,
       padding: const EdgeInsets.fromLTRB(16, 14, 16, 24),
       children: [
         _buildShareToAppBanner(vm, palette),
@@ -350,9 +369,19 @@ class _UniversalHomeScreenState extends State<UniversalHomeScreen>
           ),
         ],
 
+        if (vm.downloadQueue.isNotEmpty) ...[
+          const SizedBox(height: 12),
+          _buildDownloadQueueCard(context, vm, palette),
+        ],
+
         if (vm.currentMedia != null) ...[
           const SizedBox(height: 14),
           _buildExtractedMediaCard(context, vm, vm.currentMedia!, palette),
+        ],
+
+        if (vm.extractionHistory.isNotEmpty) ...[
+          const SizedBox(height: 14),
+          _buildRecentExtractionsSection(context, vm, palette),
         ],
       ],
     );
@@ -732,6 +761,11 @@ class _UniversalHomeScreenState extends State<UniversalHomeScreen>
                   MediaPlatform.twitterX,
                   MediaPlatform.tiktok,
                   MediaPlatform.reddit,
+                  MediaPlatform.threads,
+                  MediaPlatform.bluesky,
+                  MediaPlatform.pinterest,
+                  MediaPlatform.linkedin,
+                  MediaPlatform.dailymotion,
                   MediaPlatform.directMedia,
                 ].map((platform) {
                   final color = Color(platform.accentColorValue);
@@ -1083,8 +1117,7 @@ class _UniversalHomeScreenState extends State<UniversalHomeScreen>
   ) {
     final tileId = stream.id;
     final isThisDownloading = vm.activeDownloadStreamId == tileId;
-    final isAnotherDownloading =
-        vm.activeDownloadStreamId != null && !isThisDownloading;
+    final isQueued = vm.isStreamQueued(tileId);
     final isThisSaved =
         vm.lastSavedStreamId == tileId && vm.lastSavedRecord != null;
     final streamError = vm.errorForStream(tileId);
@@ -1092,10 +1125,14 @@ class _UniversalHomeScreenState extends State<UniversalHomeScreen>
 
     final modeColor = stream.isAudio
         ? palette.secondary
-        : (stream.isImage ? palette.amber : palette.emerald);
+        : (stream.isSubtitle
+            ? palette.cyan
+            : (stream.isImage ? palette.amber : palette.emerald));
     final modeText = stream.isAudio
         ? 'Audio'
-        : (stream.isImage ? 'Image' : 'Video + Audio');
+        : (stream.isSubtitle
+            ? 'Subtitles'
+            : (stream.isImage ? 'Image' : 'Video + Audio'));
     final upperQ = stream.qualityLabel.toUpperCase();
     final tierLabel = upperQ.contains('2160') || upperQ.contains('4K')
         ? '4K UHD'
@@ -1103,7 +1140,9 @@ class _UniversalHomeScreenState extends State<UniversalHomeScreen>
             ? 'FULL HD'
             : (stream.isAudio
                 ? 'HQ AUDIO'
-                : (stream.isImage ? 'COVER' : 'HD')));
+                : (stream.isSubtitle
+                    ? 'CAPTIONS'
+                    : (stream.isImage ? 'COVER' : 'HD'))));
 
     return Column(
       crossAxisAlignment: CrossAxisAlignment.stretch,
@@ -1152,9 +1191,11 @@ class _UniversalHomeScreenState extends State<UniversalHomeScreen>
                           Icon(
                             stream.isAudio
                                 ? Icons.headphones_rounded
-                                : (stream.isImage
-                                    ? Icons.image_outlined
-                                    : Icons.play_arrow_rounded),
+                                : (stream.isSubtitle
+                                    ? Icons.subtitles_rounded
+                                    : (stream.isImage
+                                        ? Icons.image_outlined
+                                        : Icons.play_arrow_rounded)),
                             color: accent,
                             size: 18,
                           ),
@@ -1251,29 +1292,46 @@ class _UniversalHomeScreenState extends State<UniversalHomeScreen>
                           ),
                         ),
                       )
+                    else if (isQueued)
+                      Tooltip(
+                        message: 'Queued for Download',
+                        child: Container(
+                          key: ValueKey('download_btn_$tileId'),
+                          width: 36,
+                          height: 36,
+                          decoration: BoxDecoration(
+                            color: palette.amber.withValues(alpha: 0.16),
+                            borderRadius: BorderRadius.circular(11),
+                            border: Border.all(
+                              color: palette.amber.withValues(alpha: 0.6),
+                            ),
+                          ),
+                          child: Icon(
+                            Icons.schedule_rounded,
+                            size: 18,
+                            color: palette.amber,
+                          ),
+                        ),
+                      )
                     else
                       Tooltip(
-                        message: 'Save',
+                        message: vm.isBusyWithDownload ? 'Add to Queue' : 'Save',
                         child: Material(
-                          color: isAnotherDownloading
-                              ? palette.surfaceSubtle
-                              : accent,
+                          color: accent,
                           borderRadius: BorderRadius.circular(11),
                           child: InkWell(
                             key: ValueKey('download_btn_$tileId'),
                             borderRadius: BorderRadius.circular(11),
-                            onTap: isAnotherDownloading
-                                ? null
-                                : () => vm.downloadStream(stream),
+                            onTap: () => vm.downloadStream(stream),
                             child: SizedBox(
                               width: 36,
                               height: 36,
                               child: Icon(
-                                Icons.download_rounded,
+                                vm.isBusyWithDownload
+                                    ? Icons.playlist_add_rounded
+                                    : Icons.download_rounded,
                                 size: 19,
-                                color: isAnotherDownloading
-                                    ? palette.textMuted
-                                    : Colors.white,
+                                color: Colors.white,
                               ),
                             ),
                           ),
@@ -1446,6 +1504,8 @@ class _UniversalHomeScreenState extends State<UniversalHomeScreen>
         _selectedStreamFilter == _StreamFilterCategory.audio;
     final showImage = _selectedStreamFilter == _StreamFilterCategory.all ||
         _selectedStreamFilter == _StreamFilterCategory.image;
+    final showSubtitles = _selectedStreamFilter == _StreamFilterCategory.all ||
+        _selectedStreamFilter == _StreamFilterCategory.subtitles;
 
     final filterEntries = <(_StreamFilterCategory, int)>[
       (_StreamFilterCategory.all, media.streams.length),
@@ -1455,7 +1515,10 @@ class _UniversalHomeScreenState extends State<UniversalHomeScreen>
         (_StreamFilterCategory.audio, media.audioStreams.length),
       if (media.imageAndCoverStreams.isNotEmpty)
         (_StreamFilterCategory.image, media.imageAndCoverStreams.length),
+      if (media.subtitleStreams.isNotEmpty)
+        (_StreamFilterCategory.subtitles, media.subtitleStreams.length),
     ];
+    final carouselSlides = media.carouselBatchStreams;
 
     final cleanTitle =
         UniversalExtractorService.sanitizeMetadataText(media.title);
@@ -1719,6 +1782,49 @@ class _UniversalHomeScreenState extends State<UniversalHomeScreen>
                 else if (filterEntries.length > 2)
                   const SizedBox(height: 14),
 
+                if (carouselSlides.length >= 2) ...[
+                  SizedBox(
+                    width: double.infinity,
+                    child: FilledButton.tonalIcon(
+                      key: const ValueKey('carousel_download_all_btn'),
+                      style: FilledButton.styleFrom(
+                        backgroundColor: accent.withValues(alpha: 0.16),
+                        foregroundColor: accent,
+                        padding: const EdgeInsets.symmetric(vertical: 11),
+                        shape: RoundedRectangleBorder(
+                          borderRadius: BorderRadius.circular(12),
+                          side: BorderSide(color: accent.withValues(alpha: 0.45)),
+                        ),
+                      ),
+                      onPressed: () async {
+                        final count =
+                            await vm.downloadAllCarouselSlides(media);
+                        if (!context.mounted || count <= 0) return;
+                        ScaffoldMessenger.of(context)
+                          ..hideCurrentSnackBar()
+                          ..showSnackBar(
+                            SnackBar(
+                              content: Text(
+                                'Queued all $count carousel slides for download!',
+                              ),
+                            ),
+                          );
+                      },
+                      icon: const Icon(Icons.collections_rounded, size: 18),
+                      label: Text(
+                        'Save All ${carouselSlides.length} Carousel Slides',
+                        style: const TextStyle(fontWeight: FontWeight.w800),
+                      ),
+                    ),
+                  ),
+                  const SizedBox(height: 12),
+                ],
+
+                if (media.isPlaylist) ...[
+                  _buildPlaylistBatchSection(context, vm, media, accent, palette),
+                  const SizedBox(height: 12),
+                ],
+
                 if (showVideo && media.videoStreams.isNotEmpty) ...[
                   _SectionLabel(
                     title: 'Video + Audio Streams (MP4)',
@@ -1770,6 +1876,27 @@ class _UniversalHomeScreenState extends State<UniversalHomeScreen>
                   ),
                   const SizedBox(height: 8),
                   ...media.imageAndCoverStreams.map(
+                    (s) => Padding(
+                      padding: const EdgeInsets.only(bottom: 9),
+                      child: _buildStreamOptionTile(
+                        context,
+                        vm,
+                        media,
+                        s,
+                        accent,
+                        palette,
+                      ),
+                    ),
+                  ),
+                ],
+
+                if (showSubtitles && media.subtitleStreams.isNotEmpty) ...[
+                  _SectionLabel(
+                    title: 'Subtitles & Captions (VTT / SRT)',
+                    color: palette.textMuted,
+                  ),
+                  const SizedBox(height: 8),
+                  ...media.subtitleStreams.map(
                     (s) => Padding(
                       padding: const EdgeInsets.only(bottom: 9),
                       child: _buildStreamOptionTile(
@@ -1870,12 +1997,15 @@ class _UniversalHomeScreenState extends State<UniversalHomeScreen>
     StudioPalette palette,
   ) {
     final records = vm.filteredSavedRecords;
-    final totalBytes = vm.savedRecords.fold<int>(
+    final sourcePool = vm.isViewingVault ? vm.vaultedRecords : vm.savedRecords;
+    final totalBytes = sourcePool.fold<int>(
       0,
       (sum, item) => sum + item.sizeBytes,
     );
+    final hasAnyInCurrentSpace = sourcePool.isNotEmpty;
 
     return ListView(
+      cacheExtent: 1000,
       padding: const EdgeInsets.fromLTRB(16, 14, 16, 24),
       children: [
         Row(
@@ -1884,16 +2014,32 @@ class _UniversalHomeScreenState extends State<UniversalHomeScreen>
               child: Column(
                 crossAxisAlignment: CrossAxisAlignment.start,
                 children: [
-                  Text(
-                    'Saved Library',
-                    style: TextStyle(
-                      fontSize: 19,
-                      fontWeight: FontWeight.w800,
-                      color: palette.textPrimary,
-                    ),
+                  Row(
+                    children: [
+                      if (vm.isViewingVault) ...[
+                        Icon(
+                          Icons.lock_rounded,
+                          size: 18,
+                          color: palette.amber,
+                        ),
+                        const SizedBox(width: 6),
+                      ],
+                      Flexible(
+                        child: Text(
+                          vm.isViewingVault ? 'Private Vault' : 'Saved Library',
+                          maxLines: 1,
+                          overflow: TextOverflow.ellipsis,
+                          style: TextStyle(
+                            fontSize: 19,
+                            fontWeight: FontWeight.w800,
+                            color: palette.textPrimary,
+                          ),
+                        ),
+                      ),
+                    ],
                   ),
                   Text(
-                    '${vm.savedRecords.length} file(s) • ${_formatBytes(totalBytes)}',
+                    '${sourcePool.length} file(s) • ${_formatBytes(totalBytes)}',
                     style: TextStyle(
                       fontSize: 12,
                       fontWeight: FontWeight.w600,
@@ -1903,23 +2049,244 @@ class _UniversalHomeScreenState extends State<UniversalHomeScreen>
                 ],
               ),
             ),
-            FilledButton.tonalIcon(
-              style: FilledButton.styleFrom(
-                visualDensity: VisualDensity.compact,
-                backgroundColor: palette.surfaceElevated,
-                foregroundColor: palette.cyan,
-                side: BorderSide(color: palette.border),
-              ),
-              onPressed: vm.openDownloadsFolder,
-              icon: const Icon(Icons.folder_open_rounded, size: 16),
-              label: const Text(
-                'Open Folder',
-                style: TextStyle(fontWeight: FontWeight.w800, fontSize: 12),
-              ),
+            StudioIconAction(
+              key: const ValueKey('library_vault_btn'),
+              icon: vm.isViewingVault
+                  ? Icons.lock_open_rounded
+                  : Icons.lock_outline_rounded,
+              tooltip: vm.isViewingVault ? 'Exit Private Vault' : 'Private Vault',
+              size: 34,
+              iconColor: vm.isViewingVault ? palette.amber : palette.textPrimary,
+              onTap: () {
+                if (vm.isViewingVault) {
+                  vm.lockVault();
+                } else {
+                  _handleOpenPrivateVault(context, vm);
+                }
+              },
             ),
+            const SizedBox(width: 6),
+            if (hasAnyInCurrentSpace) ...[
+              StudioIconAction(
+                key: const ValueKey('library_view_mode_btn'),
+                icon: vm.isLibraryGridView
+                    ? Icons.view_list_rounded
+                    : Icons.grid_view_rounded,
+                tooltip: vm.isLibraryGridView ? 'List View' : 'Grid View',
+                size: 34,
+                onTap: vm.toggleLibraryViewMode,
+              ),
+              const SizedBox(width: 6),
+              StudioIconAction(
+                key: const ValueKey('library_multiselect_btn'),
+                icon: vm.isSelectionMode
+                    ? Icons.checklist_rtl_rounded
+                    : Icons.select_all_rounded,
+                tooltip: 'Multi-Select',
+                size: 34,
+                iconColor:
+                    vm.isSelectionMode ? palette.primary : palette.textPrimary,
+                onTap: () => vm.toggleSelectionMode(),
+              ),
+              const SizedBox(width: 6),
+            ],
+            if (!vm.isViewingVault)
+              FilledButton.tonalIcon(
+                style: FilledButton.styleFrom(
+                  visualDensity: VisualDensity.compact,
+                  backgroundColor: palette.surfaceElevated,
+                  foregroundColor: palette.cyan,
+                  side: BorderSide(color: palette.border),
+                  padding: const EdgeInsets.symmetric(horizontal: 9),
+                ),
+                onPressed: vm.openDownloadsFolder,
+                icon: const Icon(Icons.folder_open_rounded, size: 15),
+                label: const Text(
+                  'Open Folder',
+                  style: TextStyle(fontWeight: FontWeight.w800, fontSize: 11.5),
+                ),
+              ),
           ],
         ),
-        const SizedBox(height: 12),
+
+        if (vm.isProcessingMediaTool && vm.mediaToolStatus != null) ...[
+          const SizedBox(height: 10),
+          Container(
+            padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 10),
+            decoration: BoxDecoration(
+              color: palette.primary.withValues(alpha: 0.14),
+              borderRadius: BorderRadius.circular(12),
+              border: Border.all(color: palette.primary.withValues(alpha: 0.45)),
+            ),
+            child: Row(
+              children: [
+                SizedBox(
+                  width: 16,
+                  height: 16,
+                  child: CircularProgressIndicator(
+                    strokeWidth: 2,
+                    color: palette.primary,
+                  ),
+                ),
+                const SizedBox(width: 10),
+                Expanded(
+                  child: Text(
+                    vm.mediaToolStatus!,
+                    style: TextStyle(
+                      fontSize: 12.5,
+                      fontWeight: FontWeight.w800,
+                      color: palette.textPrimary,
+                    ),
+                  ),
+                ),
+              ],
+            ),
+          ),
+        ],
+
+        if (hasAnyInCurrentSpace) ...[
+          const SizedBox(height: 10),
+          Row(
+            children: [
+              Expanded(
+                child: SizedBox(
+                  height: 38,
+                  child: TextField(
+                    key: const ValueKey('library_search_field'),
+                    controller: _librarySearchController,
+                    onChanged: vm.setLibrarySearchQuery,
+                    style: TextStyle(
+                      fontSize: 12.5,
+                      fontWeight: FontWeight.w600,
+                      color: palette.textPrimary,
+                    ),
+                    decoration: InputDecoration(
+                      isDense: true,
+                      contentPadding: const EdgeInsets.symmetric(
+                        horizontal: 10,
+                        vertical: 8,
+                      ),
+                      hintText: 'Search title, @creator, caption...',
+                      hintStyle: TextStyle(
+                        fontSize: 12,
+                        color: palette.textMuted,
+                      ),
+                      prefixIcon: Icon(
+                        Icons.search_rounded,
+                        size: 17,
+                        color: palette.primary,
+                      ),
+                      suffixIcon: vm.librarySearchQuery.isNotEmpty
+                          ? IconButton(
+                              padding: EdgeInsets.zero,
+                              tooltip: 'Clear Search',
+                              onPressed: () {
+                                _librarySearchController.clear();
+                                vm.setLibrarySearchQuery('');
+                              },
+                              icon: Icon(
+                                Icons.close_rounded,
+                                size: 16,
+                                color: palette.textMuted,
+                              ),
+                            )
+                          : null,
+                      border: OutlineInputBorder(
+                        borderRadius: BorderRadius.circular(11),
+                        borderSide: BorderSide(color: palette.border),
+                      ),
+                      enabledBorder: OutlineInputBorder(
+                        borderRadius: BorderRadius.circular(11),
+                        borderSide: BorderSide(color: palette.border),
+                      ),
+                    ),
+                  ),
+                ),
+              ),
+              const SizedBox(width: 8),
+              PopupMenuButton<LibrarySortOrder>(
+                key: const ValueKey('library_sort_btn'),
+                tooltip: 'Sort Library',
+                onSelected: vm.setLibrarySortOrder,
+                itemBuilder: (_) => LibrarySortOrder.values
+                    .map(
+                      (s) => PopupMenuItem<LibrarySortOrder>(
+                        value: s,
+                        child: Row(
+                          children: [
+                            Icon(
+                              vm.librarySortOrder == s
+                                  ? Icons.radio_button_checked_rounded
+                                  : Icons.radio_button_off_rounded,
+                              size: 16,
+                              color: palette.primary,
+                            ),
+                            const SizedBox(width: 8),
+                            Text(s.label),
+                          ],
+                        ),
+                      ),
+                    )
+                    .toList(),
+                child: Container(
+                  height: 38,
+                  padding: const EdgeInsets.symmetric(horizontal: 10),
+                  decoration: BoxDecoration(
+                    color: palette.surfaceElevated,
+                    borderRadius: BorderRadius.circular(11),
+                    border: Border.all(color: palette.border),
+                  ),
+                  child: Row(
+                    mainAxisSize: MainAxisSize.min,
+                    children: [
+                      Icon(
+                        Icons.sort_rounded,
+                        size: 16,
+                        color: palette.primary,
+                      ),
+                      const SizedBox(width: 4),
+                      Text(
+                        vm.librarySortOrder.label,
+                        style: TextStyle(
+                          fontSize: 11.5,
+                          fontWeight: FontWeight.w800,
+                          color: palette.textPrimary,
+                        ),
+                      ),
+                    ],
+                  ),
+                ),
+              ),
+            ],
+          ),
+          const SizedBox(height: 9),
+          SingleChildScrollView(
+            scrollDirection: Axis.horizontal,
+            child: Row(
+              children: LibraryMediaTypeFilter.values.map((f) {
+                final selected = vm.libraryMediaTypeFilter == f;
+                return _PlatformFilterPill(
+                  label: f == LibraryMediaTypeFilter.favorites
+                      ? '★ Favorites'
+                      : f.label,
+                  color: f == LibraryMediaTypeFilter.favorites
+                      ? palette.amber
+                      : palette.secondary,
+                  selected: selected,
+                  palette: palette,
+                  onTap: () => vm.setLibraryMediaTypeFilter(f),
+                );
+              }).toList(),
+            ),
+          ),
+        ],
+
+        if (vm.isSelectionMode) ...[
+          const SizedBox(height: 10),
+          _buildSelectionBatchBar(context, vm, palette),
+        ],
+
+        const SizedBox(height: 10),
         SingleChildScrollView(
           scrollDirection: Axis.horizontal,
           child: Row(
@@ -1939,6 +2306,11 @@ class _UniversalHomeScreenState extends State<UniversalHomeScreen>
                 MediaPlatform.twitterX,
                 MediaPlatform.tiktok,
                 MediaPlatform.reddit,
+                MediaPlatform.threads,
+                MediaPlatform.bluesky,
+                MediaPlatform.pinterest,
+                MediaPlatform.linkedin,
+                MediaPlatform.dailymotion,
                 MediaPlatform.directMedia,
               ].map((p) {
                 return _PlatformFilterPill(
@@ -1954,10 +2326,30 @@ class _UniversalHomeScreenState extends State<UniversalHomeScreen>
         ),
         const SizedBox(height: 14),
         if (records.isEmpty)
-          _buildEmptyLibraryCard(palette)
+          hasAnyInCurrentSpace
+              ? _buildNoSearchMatchesCard(vm, palette)
+              : (vm.isViewingVault
+                  ? _buildEmptyVaultCard(vm, palette)
+                  : _buildEmptyLibraryCard(palette))
+        else if (vm.isLibraryGridView)
+          GridView.builder(
+            shrinkWrap: true,
+            physics: const NeverScrollableScrollPhysics(),
+            gridDelegate: const SliverGridDelegateWithFixedCrossAxisCount(
+              crossAxisCount: 2,
+              mainAxisSpacing: 11,
+              crossAxisSpacing: 11,
+              childAspectRatio: 0.78,
+            ),
+            itemCount: records.length,
+            itemBuilder: (ctx, idx) =>
+                _buildSavedRecordGridCard(ctx, vm, records[idx], palette),
+          )
         else ...[
-          _buildFeaturedSavedCard(context, vm, records.first, palette),
-          const SizedBox(height: 12),
+          if (!vm.isSelectionMode && vm.librarySearchQuery.isEmpty) ...[
+            _buildFeaturedSavedCard(context, vm, records.first, palette),
+            const SizedBox(height: 12),
+          ],
           ...records.map(
             (rec) => _buildSavedRecordTile(context, vm, rec, palette),
           ),
@@ -2105,26 +2497,51 @@ class _UniversalHomeScreenState extends State<UniversalHomeScreen>
     StudioPalette palette,
   ) {
     final accent = Color(rec.platform.accentColorValue);
+    final isSelected = vm.selectedRecordIds.contains(rec.id);
     return Padding(
       padding: const EdgeInsets.only(bottom: 10),
       child: Material(
-        color: palette.surface,
+        color: isSelected
+            ? palette.primary.withValues(alpha: palette.isDark ? 0.16 : 0.09)
+            : palette.surface,
         borderRadius: BorderRadius.circular(15),
         clipBehavior: Clip.antiAlias,
         child: InkWell(
+          key: ValueKey('saved_record_tile_${rec.id}'),
           borderRadius: BorderRadius.circular(15),
-          onTap: () => _openSavedPreview(context, vm, rec),
+          onTap: () {
+            if (vm.isSelectionMode) {
+              vm.toggleRecordSelection(rec.id);
+            } else {
+              _openSavedPreview(context, vm, rec);
+            }
+          },
+          onLongPress: () => vm.toggleRecordSelection(rec.id),
           child: Container(
             decoration: BoxDecoration(
               borderRadius: BorderRadius.circular(15),
-              border: Border.all(color: palette.border),
+              border: Border.all(
+                color: isSelected ? palette.primary : palette.border,
+                width: isSelected ? 1.5 : 1.0,
+              ),
             ),
             child: Stack(
               children: [
                 Padding(
-                  padding: const EdgeInsets.fromLTRB(11, 15, 11, 11),
+                  padding: const EdgeInsets.fromLTRB(11, 16, 11, 11),
                   child: Row(
                     children: [
+                      if (vm.isSelectionMode) ...[
+                        Icon(
+                          isSelected
+                              ? Icons.check_circle_rounded
+                              : Icons.radio_button_unchecked_rounded,
+                          color:
+                              isSelected ? palette.primary : palette.textMuted,
+                          size: 20,
+                        ),
+                        const SizedBox(width: 8),
+                      ],
                       ClipRRect(
                         borderRadius: BorderRadius.circular(12),
                         child: SizedBox(
@@ -2150,15 +2567,29 @@ class _UniversalHomeScreenState extends State<UniversalHomeScreen>
                         child: Column(
                           crossAxisAlignment: CrossAxisAlignment.start,
                           children: [
-                            Text(
-                              rec.title,
-                              maxLines: 1,
-                              overflow: TextOverflow.ellipsis,
-                              style: TextStyle(
-                                fontWeight: FontWeight.w800,
-                                fontSize: 14,
-                                color: palette.textPrimary,
-                              ),
+                            Row(
+                              children: [
+                                if (rec.isFavorite) ...[
+                                  Icon(
+                                    Icons.star_rounded,
+                                    size: 14,
+                                    color: palette.amber,
+                                  ),
+                                  const SizedBox(width: 3),
+                                ],
+                                Expanded(
+                                  child: Text(
+                                    rec.title,
+                                    maxLines: 1,
+                                    overflow: TextOverflow.ellipsis,
+                                    style: TextStyle(
+                                      fontWeight: FontWeight.w800,
+                                      fontSize: 14,
+                                      color: palette.textPrimary,
+                                    ),
+                                  ),
+                                ),
+                              ],
                             ),
                             const SizedBox(height: 3),
                             Text(
@@ -2176,16 +2607,16 @@ class _UniversalHomeScreenState extends State<UniversalHomeScreen>
                           ],
                         ),
                       ),
-                      const SizedBox(width: 6),
+                      const SizedBox(width: 4),
                       Padding(
-                        padding: const EdgeInsets.only(top: 6),
+                        padding: const EdgeInsets.only(top: 7),
                         child: Row(
                           mainAxisSize: MainAxisSize.min,
                           children: [
                             IconButton(
                               tooltip: 'Play',
                               constraints: const BoxConstraints.tightFor(
-                                width: 32,
+                                width: 30,
                                 height: 32,
                               ),
                               padding: EdgeInsets.zero,
@@ -2194,13 +2625,13 @@ class _UniversalHomeScreenState extends State<UniversalHomeScreen>
                               icon: Icon(
                                 Icons.play_circle_fill_rounded,
                                 color: palette.primary,
-                                size: 22,
+                                size: 21,
                               ),
                             ),
                             IconButton(
                               tooltip: 'Share',
                               constraints: const BoxConstraints.tightFor(
-                                width: 32,
+                                width: 30,
                                 height: 32,
                               ),
                               padding: EdgeInsets.zero,
@@ -2208,14 +2639,30 @@ class _UniversalHomeScreenState extends State<UniversalHomeScreen>
                                   _promptAndShareRecord(context, vm, rec),
                               icon: Icon(
                                 Icons.share_outlined,
-                                size: 19,
+                                size: 18,
                                 color: palette.textPrimary,
+                              ),
+                            ),
+                            IconButton(
+                              key: ValueKey('saved_record_tools_${rec.id}'),
+                              tooltip: 'Tools & Vault',
+                              constraints: const BoxConstraints.tightFor(
+                                width: 28,
+                                height: 32,
+                              ),
+                              padding: EdgeInsets.zero,
+                              onPressed: () =>
+                                  _showSavedRecordToolsSheet(context, vm, rec),
+                              icon: Icon(
+                                Icons.more_vert_rounded,
+                                size: 18,
+                                color: palette.textMuted,
                               ),
                             ),
                             IconButton(
                               tooltip: 'Delete',
                               constraints: const BoxConstraints.tightFor(
-                                width: 32,
+                                width: 30,
                                 height: 32,
                               ),
                               padding: EdgeInsets.zero,
@@ -2223,7 +2670,7 @@ class _UniversalHomeScreenState extends State<UniversalHomeScreen>
                                   _confirmDeleteRecord(context, vm, rec),
                               icon: Icon(
                                 Icons.delete_outline_rounded,
-                                size: 19,
+                                size: 18,
                                 color: palette.danger,
                               ),
                             ),
@@ -2339,11 +2786,1140 @@ class _UniversalHomeScreenState extends State<UniversalHomeScreen>
     UniversalDownloaderViewModel vm,
     SavedUniversalMediaRecord rec,
   ) {
+    final visible = vm.filteredSavedRecords;
+    final idx = visible.indexWhere((r) => r.id == rec.id);
     showDialog<void>(
       context: context,
       builder: (_) => UniversalMediaPreviewDialog(
         record: rec,
+        playlistRecords: visible.length > 1 ? visible : null,
+        initialIndex: idx >= 0 ? idx : 0,
+        onEnterPip: vm.enterPictureInPictureMode,
+        onExtractAudio: (target) => _handleExtractAudio(context, vm, target),
         onShare: () => _promptAndShareRecord(context, vm, rec),
+        onShareRecord: (target) => _promptAndShareRecord(context, vm, target),
+      ),
+    );
+  }
+
+  Widget _buildDownloadQueueCard(
+    BuildContext context,
+    UniversalDownloaderViewModel vm,
+    StudioPalette palette,
+  ) {
+    final queue = vm.downloadQueue;
+    final hasFinished = queue.any(
+      (t) =>
+          t.status == QueuedTaskStatus.completed ||
+          t.status == QueuedTaskStatus.failed ||
+          t.status == QueuedTaskStatus.cancelled,
+    );
+
+    return Container(
+      key: const ValueKey('download_queue_card'),
+      padding: const EdgeInsets.all(13),
+      decoration: BoxDecoration(
+        color: palette.surface,
+        borderRadius: BorderRadius.circular(16),
+        border: Border.all(color: palette.primary.withValues(alpha: 0.45)),
+      ),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        children: [
+          Row(
+            children: [
+              Icon(Icons.queue_rounded, size: 18, color: palette.primary),
+              const SizedBox(width: 8),
+              Expanded(
+                child: Text(
+                  'Download Queue (${queue.length})',
+                  style: TextStyle(
+                    fontWeight: FontWeight.w800,
+                    fontSize: 14,
+                    color: palette.textPrimary,
+                  ),
+                ),
+              ),
+              if (hasFinished)
+                TextButton(
+                  key: const ValueKey('queue_clear_finished_btn'),
+                  style: TextButton.styleFrom(
+                    visualDensity: VisualDensity.compact,
+                  ),
+                  onPressed: vm.clearFinishedQueueTasks,
+                  child: const Text(
+                    'Clear Done',
+                    style: TextStyle(fontSize: 11.5, fontWeight: FontWeight.w800),
+                  ),
+                ),
+            ],
+          ),
+          const SizedBox(height: 6),
+          ...queue.map((task) {
+            final accent = Color(task.media.platform.accentColorValue);
+            final isRunning = task.status == QueuedTaskStatus.downloading;
+            final isPaused = task.status == QueuedTaskStatus.paused;
+            final isQueued = task.status == QueuedTaskStatus.queued;
+            final isFailed = task.status == QueuedTaskStatus.failed;
+            final isDone = task.status == QueuedTaskStatus.completed;
+
+            return Container(
+              key: ValueKey('queue_item_${task.taskId}'),
+              margin: const EdgeInsets.only(top: 6),
+              padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 8),
+              decoration: BoxDecoration(
+                color: palette.surfaceElevated,
+                borderRadius: BorderRadius.circular(11),
+                border: Border.all(color: palette.border),
+              ),
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  Row(
+                    children: [
+                      Container(
+                        padding: const EdgeInsets.symmetric(
+                          horizontal: 6,
+                          vertical: 2,
+                        ),
+                        decoration: BoxDecoration(
+                          color: accent,
+                          borderRadius: BorderRadius.circular(5),
+                        ),
+                        child: Text(
+                          task.media.platform.shortTag,
+                          style: const TextStyle(
+                            color: Colors.white,
+                            fontSize: 9.5,
+                            fontWeight: FontWeight.w900,
+                          ),
+                        ),
+                      ),
+                      const SizedBox(width: 8),
+                      Expanded(
+                        child: Column(
+                          crossAxisAlignment: CrossAxisAlignment.start,
+                          children: [
+                            Text(
+                              task.media.title.isNotEmpty
+                                  ? task.media.title
+                                  : task.stream.label,
+                              maxLines: 1,
+                              overflow: TextOverflow.ellipsis,
+                              style: TextStyle(
+                                fontSize: 12.5,
+                                fontWeight: FontWeight.w800,
+                                color: palette.textPrimary,
+                              ),
+                            ),
+                            Text(
+                              '${task.stream.qualityLabel} • ${task.stageLabel}',
+                              maxLines: 1,
+                              overflow: TextOverflow.ellipsis,
+                              style: TextStyle(
+                                fontSize: 11,
+                                color: isDone
+                                    ? palette.emerald
+                                    : (isFailed
+                                        ? palette.danger
+                                        : palette.textMuted),
+                              ),
+                            ),
+                          ],
+                        ),
+                      ),
+                      if (isRunning || isQueued)
+                        IconButton(
+                          key: ValueKey('queue_pause_${task.taskId}'),
+                          tooltip: 'Pause',
+                          visualDensity: VisualDensity.compact,
+                          onPressed: () => vm.pauseQueuedTask(task.taskId),
+                          icon: Icon(
+                            Icons.pause_circle_outline_rounded,
+                            size: 19,
+                            color: palette.amber,
+                          ),
+                        ),
+                      if (isPaused || isFailed)
+                        IconButton(
+                          key: ValueKey('queue_resume_${task.taskId}'),
+                          tooltip: 'Resume',
+                          visualDensity: VisualDensity.compact,
+                          onPressed: () => vm.resumeQueuedTask(task.taskId),
+                          icon: Icon(
+                            Icons.play_circle_outline_rounded,
+                            size: 19,
+                            color: palette.emerald,
+                          ),
+                        ),
+                      IconButton(
+                        key: ValueKey('queue_remove_${task.taskId}'),
+                        tooltip: 'Remove',
+                        visualDensity: VisualDensity.compact,
+                        onPressed: () => vm.removeQueuedTask(task.taskId),
+                        icon: Icon(
+                          Icons.close_rounded,
+                          size: 18,
+                          color: palette.textMuted,
+                        ),
+                      ),
+                    ],
+                  ),
+                  if (isRunning) ...[
+                    const SizedBox(height: 6),
+                    ClipRRect(
+                      borderRadius: BorderRadius.circular(999),
+                      child: LinearProgressIndicator(
+                        value: task.fraction,
+                        minHeight: 4,
+                        color: accent,
+                        backgroundColor: accent.withValues(alpha: 0.18),
+                      ),
+                    ),
+                  ],
+                ],
+              ),
+            );
+          }),
+        ],
+      ),
+    );
+  }
+
+  Widget _buildPlaylistBatchSection(
+    BuildContext context,
+    UniversalDownloaderViewModel vm,
+    ExtractedMediaDetails media,
+    Color accent,
+    StudioPalette palette,
+  ) {
+    final entries = media.playlistEntries;
+    return Container(
+      key: const ValueKey('playlist_batch_card'),
+      padding: const EdgeInsets.all(12),
+      decoration: BoxDecoration(
+        color: palette.surfaceElevated,
+        borderRadius: BorderRadius.circular(13),
+        border: Border.all(color: accent.withValues(alpha: 0.45)),
+      ),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        children: [
+          Row(
+            children: [
+              Icon(Icons.playlist_play_rounded, color: accent, size: 20),
+              const SizedBox(width: 7),
+              Expanded(
+                child: Text(
+                  '${media.playlistTitle ?? "Playlist"} (${entries.length})',
+                  maxLines: 1,
+                  overflow: TextOverflow.ellipsis,
+                  style: TextStyle(
+                    fontWeight: FontWeight.w800,
+                    fontSize: 13.5,
+                    color: palette.textPrimary,
+                  ),
+                ),
+              ),
+            ],
+          ),
+          const SizedBox(height: 9),
+          Row(
+            children: [
+              Expanded(
+                child: FilledButton.icon(
+                  key: const ValueKey('playlist_queue_all_video_btn'),
+                  style: FilledButton.styleFrom(
+                    backgroundColor: accent,
+                    foregroundColor: Colors.white,
+                    visualDensity: VisualDensity.compact,
+                  ),
+                  onPressed: vm.isQueueingPlaylist
+                      ? null
+                      : () => vm.enqueuePlaylistEntries(entries),
+                  icon: const Icon(Icons.video_collection_rounded, size: 15),
+                  label: Text(
+                    vm.isQueueingPlaylist ? 'Queueing...' : 'Queue All Videos',
+                    style: const TextStyle(
+                      fontSize: 11.5,
+                      fontWeight: FontWeight.w800,
+                    ),
+                  ),
+                ),
+              ),
+              const SizedBox(width: 8),
+              Expanded(
+                child: OutlinedButton.icon(
+                  key: const ValueKey('playlist_queue_all_audio_btn'),
+                  style: OutlinedButton.styleFrom(
+                    foregroundColor: accent,
+                    side: BorderSide(color: accent.withValues(alpha: 0.5)),
+                    visualDensity: VisualDensity.compact,
+                  ),
+                  onPressed: vm.isQueueingPlaylist
+                      ? null
+                      : () => vm.enqueuePlaylistEntries(
+                            entries,
+                            audioOnly: true,
+                          ),
+                  icon: const Icon(Icons.headphones_rounded, size: 15),
+                  label: const Text(
+                    'Queue All Audio',
+                    style: TextStyle(
+                      fontSize: 11.5,
+                      fontWeight: FontWeight.w800,
+                    ),
+                  ),
+                ),
+              ),
+            ],
+          ),
+          const SizedBox(height: 8),
+          ConstrainedBox(
+            constraints: const BoxConstraints(maxHeight: 200),
+            child: ListView.separated(
+              shrinkWrap: true,
+              itemCount: entries.length,
+              separatorBuilder: (_, _) => const SizedBox(height: 6),
+              itemBuilder: (_, idx) {
+                final item = entries[idx];
+                return InkWell(
+                  borderRadius: BorderRadius.circular(9),
+                  onTap: () {
+                    _urlController.text = item.watchUrl;
+                    vm.extractFromUrl(item.watchUrl);
+                  },
+                  child: Container(
+                    padding: const EdgeInsets.symmetric(
+                      horizontal: 9,
+                      vertical: 6,
+                    ),
+                    decoration: BoxDecoration(
+                      color: palette.surface,
+                      borderRadius: BorderRadius.circular(9),
+                      border: Border.all(color: palette.border),
+                    ),
+                    child: Row(
+                      children: [
+                        Text(
+                          '${idx + 1}.',
+                          style: TextStyle(
+                            fontSize: 11.5,
+                            fontWeight: FontWeight.w800,
+                            color: accent,
+                          ),
+                        ),
+                        const SizedBox(width: 7),
+                        Expanded(
+                          child: Column(
+                            crossAxisAlignment: CrossAxisAlignment.start,
+                            children: [
+                              Text(
+                                item.title,
+                                maxLines: 1,
+                                overflow: TextOverflow.ellipsis,
+                                style: TextStyle(
+                                  fontSize: 12,
+                                  fontWeight: FontWeight.w700,
+                                  color: palette.textPrimary,
+                                ),
+                              ),
+                              Text(
+                                '${item.author} • ${item.durationLabel}',
+                                maxLines: 1,
+                                overflow: TextOverflow.ellipsis,
+                                style: TextStyle(
+                                  fontSize: 10.5,
+                                  color: palette.textMuted,
+                                ),
+                              ),
+                            ],
+                          ),
+                        ),
+                        IconButton(
+                          tooltip: 'Queue Video',
+                          visualDensity: VisualDensity.compact,
+                          onPressed: vm.isQueueingPlaylist
+                              ? null
+                              : () => vm.enqueuePlaylistEntries([item]),
+                          icon: Icon(
+                            Icons.playlist_add_rounded,
+                            size: 18,
+                            color: accent,
+                          ),
+                        ),
+                      ],
+                    ),
+                  ),
+                );
+              },
+            ),
+          ),
+        ],
+      ),
+    );
+  }
+
+  Widget _buildRecentExtractionsSection(
+    BuildContext context,
+    UniversalDownloaderViewModel vm,
+    StudioPalette palette,
+  ) {
+    final items = vm.extractionHistory.take(6).toList();
+    return Container(
+      key: const ValueKey('recent_extractions_card'),
+      padding: const EdgeInsets.all(13),
+      decoration: BoxDecoration(
+        color: palette.surface,
+        borderRadius: BorderRadius.circular(16),
+        border: Border.all(color: palette.border),
+      ),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        children: [
+          Row(
+            children: [
+              Icon(Icons.history_rounded, size: 18, color: palette.secondary),
+              const SizedBox(width: 7),
+              Expanded(
+                child: Text(
+                  'Recent Extractions (${vm.extractionHistory.length})',
+                  style: TextStyle(
+                    fontWeight: FontWeight.w800,
+                    fontSize: 13.5,
+                    color: palette.textPrimary,
+                  ),
+                ),
+              ),
+              TextButton(
+                key: const ValueKey('clear_history_btn'),
+                style: TextButton.styleFrom(
+                  visualDensity: VisualDensity.compact,
+                ),
+                onPressed: vm.clearExtractionHistory,
+                child: Text(
+                  'Clear',
+                  style: TextStyle(
+                    fontSize: 11.5,
+                    fontWeight: FontWeight.w800,
+                    color: palette.textMuted,
+                  ),
+                ),
+              ),
+            ],
+          ),
+          const SizedBox(height: 6),
+          ...items.map((entry) {
+            final accent = Color(entry.platform.accentColorValue);
+            return Padding(
+              padding: const EdgeInsets.only(bottom: 6),
+              child: InkWell(
+                key: ValueKey('history_item_${entry.id}'),
+                borderRadius: BorderRadius.circular(11),
+                onTap: () {
+                  _urlController.text = entry.sourceUrl;
+                  vm.extractFromUrl(entry.sourceUrl);
+                },
+                child: Container(
+                  padding: const EdgeInsets.symmetric(
+                    horizontal: 10,
+                    vertical: 8,
+                  ),
+                  decoration: BoxDecoration(
+                    color: palette.surfaceElevated,
+                    borderRadius: BorderRadius.circular(11),
+                    border: Border.all(color: palette.border),
+                  ),
+                  child: Row(
+                    children: [
+                      Container(
+                        padding: const EdgeInsets.symmetric(
+                          horizontal: 6,
+                          vertical: 2.5,
+                        ),
+                        decoration: BoxDecoration(
+                          color: accent.withValues(alpha: 0.16),
+                          borderRadius: BorderRadius.circular(6),
+                          border: Border.all(
+                            color: accent.withValues(alpha: 0.45),
+                          ),
+                        ),
+                        child: Text(
+                          entry.platform.shortTag,
+                          style: TextStyle(
+                            color: accent,
+                            fontSize: 10,
+                            fontWeight: FontWeight.w900,
+                          ),
+                        ),
+                      ),
+                      const SizedBox(width: 9),
+                      Expanded(
+                        child: Column(
+                          crossAxisAlignment: CrossAxisAlignment.start,
+                          children: [
+                            Text(
+                              entry.title,
+                              maxLines: 1,
+                              overflow: TextOverflow.ellipsis,
+                              style: TextStyle(
+                                fontSize: 12.5,
+                                fontWeight: FontWeight.w700,
+                                color: palette.textPrimary,
+                              ),
+                            ),
+                            Text(
+                              '${entry.platform.displayName} • ${entry.streamCount} stream(s)',
+                              maxLines: 1,
+                              overflow: TextOverflow.ellipsis,
+                              style: TextStyle(
+                                fontSize: 11,
+                                color: palette.textMuted,
+                              ),
+                            ),
+                          ],
+                        ),
+                      ),
+                      IconButton(
+                        tooltip: 'Remove from history',
+                        visualDensity: VisualDensity.compact,
+                        onPressed: () =>
+                            vm.removeExtractionHistoryItem(entry.sourceUrl),
+                        icon: Icon(
+                          Icons.close_rounded,
+                          size: 16,
+                          color: palette.textMuted,
+                        ),
+                      ),
+                    ],
+                  ),
+                ),
+              ),
+            );
+          }),
+        ],
+      ),
+    );
+  }
+
+  Widget _buildSelectionBatchBar(
+    BuildContext context,
+    UniversalDownloaderViewModel vm,
+    StudioPalette palette,
+  ) {
+    final count = vm.selectedRecordIds.length;
+    return Container(
+      key: const ValueKey('library_batch_bar'),
+      padding: const EdgeInsets.symmetric(horizontal: 11, vertical: 8),
+      decoration: BoxDecoration(
+        color: palette.primary.withValues(alpha: 0.14),
+        borderRadius: BorderRadius.circular(13),
+        border: Border.all(color: palette.primary.withValues(alpha: 0.45)),
+      ),
+      child: Row(
+        children: [
+          Expanded(
+            child: Text(
+              '$count selected',
+              style: TextStyle(
+                fontWeight: FontWeight.w800,
+                fontSize: 13,
+                color: palette.textPrimary,
+              ),
+            ),
+          ),
+          TextButton(
+            key: const ValueKey('batch_select_all_btn'),
+            style: TextButton.styleFrom(visualDensity: VisualDensity.compact),
+            onPressed: vm.selectAllVisibleRecords,
+            child: const Text(
+              'All',
+              style: TextStyle(fontSize: 12, fontWeight: FontWeight.w800),
+            ),
+          ),
+          IconButton(
+            key: const ValueKey('batch_share_btn'),
+            tooltip: 'Share Selected',
+            visualDensity: VisualDensity.compact,
+            onPressed: count == 0 ? null : vm.shareSelectedRecords,
+            icon: Icon(Icons.share_rounded, size: 18, color: palette.primary),
+          ),
+          IconButton(
+            key: const ValueKey('batch_vault_btn'),
+            tooltip: vm.isViewingVault ? 'Restore from Vault' : 'Move to Vault',
+            visualDensity: VisualDensity.compact,
+            onPressed: count == 0
+                ? null
+                : () async {
+                    final toVault = !vm.isViewingVault;
+                    final moved = await vm.moveSelectedRecordsVaultState(
+                      toVault: toVault,
+                    );
+                    if (!context.mounted) return;
+                    ScaffoldMessenger.of(context).showSnackBar(
+                      SnackBar(
+                        content: Text(
+                          toVault
+                              ? 'Moved $moved file(s) to Private Vault.'
+                              : 'Restored $moved file(s) to Saved Library.',
+                        ),
+                      ),
+                    );
+                  },
+            icon: Icon(
+              vm.isViewingVault
+                  ? Icons.lock_open_rounded
+                  : Icons.lock_outline_rounded,
+              size: 18,
+              color: palette.amber,
+            ),
+          ),
+          IconButton(
+            key: const ValueKey('batch_delete_btn'),
+            tooltip: 'Delete Selected',
+            visualDensity: VisualDensity.compact,
+            onPressed: count == 0
+                ? null
+                : () async {
+                    final removed = await vm.deleteSelectedRecords();
+                    if (!context.mounted) return;
+                    ScaffoldMessenger.of(context).showSnackBar(
+                      SnackBar(content: Text('Deleted $removed file(s).')),
+                    );
+                  },
+            icon: Icon(
+              Icons.delete_outline_rounded,
+              size: 18,
+              color: palette.danger,
+            ),
+          ),
+          IconButton(
+            key: const ValueKey('batch_cancel_btn'),
+            tooltip: 'Exit Multi-Select',
+            visualDensity: VisualDensity.compact,
+            onPressed: () => vm.toggleSelectionMode(false),
+            icon: Icon(Icons.close_rounded, size: 18, color: palette.textMuted),
+          ),
+        ],
+      ),
+    );
+  }
+
+  Widget _buildSavedRecordGridCard(
+    BuildContext context,
+    UniversalDownloaderViewModel vm,
+    SavedUniversalMediaRecord rec,
+    StudioPalette palette,
+  ) {
+    final accent = Color(rec.platform.accentColorValue);
+    final isSelected = vm.selectedRecordIds.contains(rec.id);
+    return Material(
+      color: palette.surface,
+      borderRadius: BorderRadius.circular(16),
+      clipBehavior: Clip.antiAlias,
+      child: InkWell(
+        onTap: () {
+          if (vm.isSelectionMode) {
+            vm.toggleRecordSelection(rec.id);
+          } else {
+            _openSavedPreview(context, vm, rec);
+          }
+        },
+        onLongPress: () => vm.toggleRecordSelection(rec.id),
+        child: Container(
+          decoration: BoxDecoration(
+            borderRadius: BorderRadius.circular(16),
+            border: Border.all(
+              color: isSelected ? palette.primary : palette.border,
+              width: isSelected ? 1.6 : 1.0,
+            ),
+          ),
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.stretch,
+            children: [
+              Expanded(
+                child: Stack(
+                  fit: StackFit.expand,
+                  children: [
+                    LocalMediaThumbnail(
+                      mediaFilePath: rec.filePath,
+                      thumbnailUrlOrPath: rec.thumbnailUrl,
+                      isVideo: rec.isVideo,
+                      isImage: rec.isImage,
+                      thumbnailLoader: vm.getVideoThumbnail,
+                      placeholder: _HeroFallbackCanvas(accent: accent),
+                    ),
+                    Positioned(
+                      top: 6,
+                      left: 6,
+                      child: Container(
+                        padding: const EdgeInsets.symmetric(
+                          horizontal: 6,
+                          vertical: 2,
+                        ),
+                        decoration: BoxDecoration(
+                          color: accent,
+                          borderRadius: BorderRadius.circular(5),
+                        ),
+                        child: Text(
+                          rec.platform.shortTag,
+                          style: const TextStyle(
+                            color: Colors.white,
+                            fontSize: 9.5,
+                            fontWeight: FontWeight.w900,
+                          ),
+                        ),
+                      ),
+                    ),
+                    if (rec.isFavorite)
+                      Positioned(
+                        top: 6,
+                        right: 6,
+                        child: Icon(
+                          Icons.star_rounded,
+                          size: 18,
+                          color: palette.amber,
+                        ),
+                      ),
+                  ],
+                ),
+              ),
+              Padding(
+                padding: const EdgeInsets.all(8),
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    Text(
+                      rec.title,
+                      maxLines: 1,
+                      overflow: TextOverflow.ellipsis,
+                      style: TextStyle(
+                        fontWeight: FontWeight.w800,
+                        fontSize: 12.5,
+                        color: palette.textPrimary,
+                      ),
+                    ),
+                    const SizedBox(height: 2),
+                    Row(
+                      children: [
+                        Expanded(
+                          child: Text(
+                            rec.formattedSize,
+                            maxLines: 1,
+                            overflow: TextOverflow.ellipsis,
+                            style: TextStyle(
+                              fontSize: 11,
+                              color: palette.textMuted,
+                            ),
+                          ),
+                        ),
+                        InkWell(
+                          onTap: () =>
+                              _showSavedRecordToolsSheet(context, vm, rec),
+                          child: Icon(
+                            Icons.more_horiz_rounded,
+                            size: 18,
+                            color: palette.textMuted,
+                          ),
+                        ),
+                      ],
+                    ),
+                  ],
+                ),
+              ),
+            ],
+          ),
+        ),
+      ),
+    );
+  }
+
+  Widget _buildNoSearchMatchesCard(
+    UniversalDownloaderViewModel vm,
+    StudioPalette palette,
+  ) {
+    return Container(
+      padding: const EdgeInsets.symmetric(horizontal: 20, vertical: 28),
+      decoration: BoxDecoration(
+        color: palette.surface,
+        borderRadius: BorderRadius.circular(18),
+        border: Border.all(color: palette.border),
+      ),
+      child: Column(
+        children: [
+          Icon(Icons.search_off_rounded, size: 38, color: palette.textMuted),
+          const SizedBox(height: 10),
+          Text(
+            'No Matching Saved Files',
+            style: TextStyle(
+              fontSize: 15.5,
+              fontWeight: FontWeight.w800,
+              color: palette.textPrimary,
+            ),
+          ),
+          const SizedBox(height: 6),
+          Text(
+            'Try clearing your search query or switching media/platform filters.',
+            textAlign: TextAlign.center,
+            style: TextStyle(fontSize: 12.5, color: palette.textMuted),
+          ),
+          const SizedBox(height: 12),
+          OutlinedButton(
+            onPressed: () {
+              _librarySearchController.clear();
+              vm.setLibrarySearchQuery('');
+              vm.setLibraryFilterPlatform(null);
+              vm.setLibraryMediaTypeFilter(LibraryMediaTypeFilter.all);
+            },
+            child: const Text('Reset Filters'),
+          ),
+        ],
+      ),
+    );
+  }
+
+  Widget _buildEmptyVaultCard(
+    UniversalDownloaderViewModel vm,
+    StudioPalette palette,
+  ) {
+    return Container(
+      key: const ValueKey('empty_vault_card'),
+      padding: const EdgeInsets.symmetric(horizontal: 20, vertical: 30),
+      decoration: BoxDecoration(
+        color: palette.surface,
+        borderRadius: BorderRadius.circular(18),
+        border: Border.all(color: palette.amber.withValues(alpha: 0.45)),
+      ),
+      child: Column(
+        children: [
+          Icon(Icons.lock_rounded, size: 40, color: palette.amber),
+          const SizedBox(height: 12),
+          Text(
+            'Private Vault is Empty',
+            style: TextStyle(
+              fontSize: 16,
+              fontWeight: FontWeight.w800,
+              color: palette.textPrimary,
+            ),
+          ),
+          const SizedBox(height: 6),
+          Text(
+            'Tap the ⋮ Tools menu on any saved video or photo to move it into your PIN-protected Private Vault.',
+            textAlign: TextAlign.center,
+            style: TextStyle(fontSize: 12.5, color: palette.textMuted),
+          ),
+          const SizedBox(height: 14),
+          OutlinedButton.icon(
+            onPressed: vm.lockVault,
+            icon: const Icon(Icons.arrow_back_rounded, size: 16),
+            label: const Text('Back to Saved Library'),
+          ),
+        ],
+      ),
+    );
+  }
+
+  Future<void> _handleOpenPrivateVault(
+    BuildContext context,
+    UniversalDownloaderViewModel vm,
+  ) async {
+    setState(() => _selectedTabIndex = 1);
+    if (!vm.hasVaultPin || vm.isVaultUnlocked) {
+      vm.setViewingVault(true);
+      return;
+    }
+
+    final unlocked = await showDialog<bool>(
+      context: context,
+      builder: (_) => _UnlockVaultDialog(viewModel: vm),
+    );
+    if (unlocked == true) {
+      vm.setViewingVault(true);
+    }
+  }
+
+  Future<void> _handleExtractAudio(
+    BuildContext context,
+    UniversalDownloaderViewModel vm,
+    SavedUniversalMediaRecord rec,
+  ) async {
+    final created = await vm.extractAudioFromVideoRecord(rec);
+    if (!context.mounted) return;
+    ScaffoldMessenger.of(context)
+      ..hideCurrentSnackBar()
+      ..showSnackBar(
+        SnackBar(
+          content: Text(
+            created != null
+                ? 'Extracted M4A audio (${created.formattedSize}) to Saved Library!'
+                : 'Could not extract audio track from this video.',
+          ),
+        ),
+      );
+  }
+
+  Future<void> _promptTrimVideoDialog(
+    BuildContext context,
+    UniversalDownloaderViewModel vm,
+    SavedUniversalMediaRecord rec,
+  ) async {
+    final palette = StudioPalette.of(context);
+    var range = const RangeValues(0, 30);
+    const maxSec = 180.0;
+
+    final selected = await showDialog<RangeValues>(
+      context: context,
+      builder: (ctx) => StatefulBuilder(
+        builder: (ctx, setDialogState) => AlertDialog(
+          key: const ValueKey('trim_video_dialog'),
+          title: Text(
+            'Lossless Video Trimmer',
+            style: TextStyle(
+              fontSize: 16.5,
+              fontWeight: FontWeight.w800,
+              color: palette.textPrimary,
+            ),
+          ),
+          content: Column(
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              Text(
+                'Select start & end timestamps (seconds) to cut without re-encoding:',
+                style: TextStyle(fontSize: 12.5, color: palette.textMuted),
+              ),
+              const SizedBox(height: 14),
+              RangeSlider(
+                values: range,
+                min: 0,
+                max: maxSec,
+                divisions: 180,
+                labels: RangeLabels(
+                  '${range.start.round()}s',
+                  '${range.end.round()}s',
+                ),
+                onChanged: (next) {
+                  if (next.end - next.start >= 1) {
+                    setDialogState(() => range = next);
+                  }
+                },
+              ),
+              Text(
+                'Start: ${range.start.round()}s  •  End: ${range.end.round()}s  (${(range.end - range.start).round()}s clip)',
+                style: TextStyle(
+                  fontSize: 12.5,
+                  fontWeight: FontWeight.w800,
+                  color: palette.primary,
+                ),
+              ),
+            ],
+          ),
+          actions: [
+            TextButton(
+              onPressed: () => Navigator.of(ctx).pop(),
+              child: const Text('Cancel'),
+            ),
+            FilledButton.icon(
+              key: const ValueKey('confirm_trim_video_btn'),
+              onPressed: () => Navigator.of(ctx).pop(range),
+              icon: const Icon(Icons.content_cut_rounded, size: 16),
+              label: const Text('Save Clip'),
+            ),
+          ],
+        ),
+      ),
+    );
+
+    if (selected == null) return;
+    final trimmed = await vm.trimVideoRecord(
+      rec,
+      startMs: (selected.start * 1000).round(),
+      endMs: (selected.end * 1000).round(),
+    );
+    if (!context.mounted) return;
+    ScaffoldMessenger.of(context).showSnackBar(
+      SnackBar(
+        content: Text(
+          trimmed != null
+              ? 'Saved trimmed clip (${trimmed.formattedSize})!'
+              : 'Could not trim this video on current platform.',
+        ),
+      ),
+    );
+  }
+
+  Future<void> _promptRenameRecordDialog(
+    BuildContext context,
+    UniversalDownloaderViewModel vm,
+    SavedUniversalMediaRecord rec,
+  ) async {
+    final nextTitle = await showDialog<String>(
+      context: context,
+      builder: (_) => _RenameSavedRecordDialog(initialTitle: rec.title),
+    );
+    if (nextTitle != null && nextTitle.trim().isNotEmpty) {
+      await vm.renameSavedRecord(rec, nextTitle);
+    }
+  }
+
+  void _showSavedRecordToolsSheet(
+    BuildContext context,
+    UniversalDownloaderViewModel vm,
+    SavedUniversalMediaRecord rec,
+  ) {
+    final palette = StudioPalette.of(context);
+    showModalBottomSheet<void>(
+      context: context,
+      backgroundColor: palette.surface,
+      shape: const RoundedRectangleBorder(
+        borderRadius: BorderRadius.vertical(top: Radius.circular(22)),
+      ),
+      builder: (sheetCtx) => SafeArea(
+        child: Padding(
+          padding: const EdgeInsets.fromLTRB(14, 12, 14, 16),
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              Container(
+                width: 38,
+                height: 4,
+                decoration: BoxDecoration(
+                  color: palette.border,
+                  borderRadius: BorderRadius.circular(999),
+                ),
+              ),
+              const SizedBox(height: 12),
+              Text(
+                rec.title,
+                maxLines: 1,
+                overflow: TextOverflow.ellipsis,
+                style: TextStyle(
+                  fontSize: 14.5,
+                  fontWeight: FontWeight.w800,
+                  color: palette.textPrimary,
+                ),
+              ),
+              const SizedBox(height: 10),
+              ListTile(
+                key: const ValueKey('tool_favorite_tile'),
+                dense: true,
+                leading: Icon(
+                  rec.isFavorite
+                      ? Icons.star_rounded
+                      : Icons.star_border_rounded,
+                  color: palette.amber,
+                ),
+                title: Text(
+                  rec.isFavorite ? 'Remove from Favorites' : 'Add to Favorites',
+                  style: const TextStyle(fontWeight: FontWeight.w700),
+                ),
+                onTap: () {
+                  Navigator.of(sheetCtx).pop();
+                  vm.toggleFavorite(rec);
+                },
+              ),
+              ListTile(
+                key: const ValueKey('tool_rename_tile'),
+                dense: true,
+                leading: Icon(Icons.edit_rounded, color: palette.primary),
+                title: const Text(
+                  'Rename Title',
+                  style: TextStyle(fontWeight: FontWeight.w700),
+                ),
+                onTap: () {
+                  Navigator.of(sheetCtx).pop();
+                  _promptRenameRecordDialog(context, vm, rec);
+                },
+              ),
+              if (rec.isVideo) ...[
+                ListTile(
+                  key: const ValueKey('tool_extract_audio_tile'),
+                  dense: true,
+                  leading:
+                      Icon(Icons.audiotrack_rounded, color: palette.secondary),
+                  title: const Text(
+                    'Extract Audio (Lossless M4A)',
+                    style: TextStyle(fontWeight: FontWeight.w700),
+                  ),
+                  onTap: () {
+                    Navigator.of(sheetCtx).pop();
+                    _handleExtractAudio(context, vm, rec);
+                  },
+                ),
+                ListTile(
+                  key: const ValueKey('tool_trim_video_tile'),
+                  dense: true,
+                  leading:
+                      Icon(Icons.content_cut_rounded, color: palette.cyan),
+                  title: const Text(
+                    'Trim Video Clip',
+                    style: TextStyle(fontWeight: FontWeight.w700),
+                  ),
+                  onTap: () {
+                    Navigator.of(sheetCtx).pop();
+                    _promptTrimVideoDialog(context, vm, rec);
+                  },
+                ),
+                ListTile(
+                  key: const ValueKey('tool_wa_split_tile'),
+                  dense: true,
+                  leading: const Icon(
+                    Icons.call_split_rounded,
+                    color: Color(0xFF25D366),
+                  ),
+                  title: const Text(
+                    'Split into 30s WhatsApp Status Clips',
+                    style: TextStyle(fontWeight: FontWeight.w700),
+                  ),
+                  onTap: () async {
+                    Navigator.of(sheetCtx).pop();
+                    final parts = await vm.splitVideoForWhatsApp(rec);
+                    if (!context.mounted) return;
+                    ScaffoldMessenger.of(context).showSnackBar(
+                      SnackBar(
+                        content: Text(
+                          parts.isNotEmpty
+                              ? 'Created ${parts.length} WhatsApp 30s clip(s)!'
+                              : 'Could not split video on current platform.',
+                        ),
+                      ),
+                    );
+                  },
+                ),
+              ],
+              ListTile(
+                key: const ValueKey('tool_vault_tile'),
+                dense: true,
+                leading: Icon(
+                  rec.isVaulted
+                      ? Icons.lock_open_rounded
+                      : Icons.lock_outline_rounded,
+                  color: palette.amber,
+                ),
+                title: Text(
+                  rec.isVaulted
+                      ? 'Restore from Private Vault'
+                      : 'Move to Private Vault',
+                  style: const TextStyle(fontWeight: FontWeight.w700),
+                ),
+                onTap: () async {
+                  Navigator.of(sheetCtx).pop();
+                  final toVault = !rec.isVaulted;
+                  await vm.moveRecordVaultState(rec, toVault: toVault);
+                  if (!context.mounted) return;
+                  ScaffoldMessenger.of(context).showSnackBar(
+                    SnackBar(
+                      content: Text(
+                        toVault
+                            ? 'Moved "${rec.title}" to Private Vault.'
+                            : 'Restored "${rec.title}" to Saved Library.',
+                      ),
+                    ),
+                  );
+                },
+              ),
+            ],
+          ),
+        ),
       ),
     );
   }
@@ -3309,6 +4885,132 @@ class _SharedVideoQualityPromptDialogState
                     ],
         );
       },
+    );
+  }
+}
+
+class _UnlockVaultDialog extends StatefulWidget {
+  const _UnlockVaultDialog({required this.viewModel});
+
+  final UniversalDownloaderViewModel viewModel;
+
+  @override
+  State<_UnlockVaultDialog> createState() => _UnlockVaultDialogState();
+}
+
+class _UnlockVaultDialogState extends State<_UnlockVaultDialog> {
+  final TextEditingController _pinCtrl = TextEditingController();
+  String? _errorMsg;
+
+  @override
+  void dispose() {
+    _pinCtrl.dispose();
+    super.dispose();
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final palette = StudioPalette.of(context);
+    return AlertDialog(
+      key: const ValueKey('unlock_vault_dialog'),
+      title: Row(
+        children: [
+          Icon(Icons.lock_rounded, color: palette.amber, size: 20),
+          const SizedBox(width: 8),
+          Expanded(
+            child: Text(
+              'Unlock Private Vault',
+              maxLines: 1,
+              overflow: TextOverflow.ellipsis,
+              style: TextStyle(
+                fontSize: 16.5,
+                fontWeight: FontWeight.w800,
+                color: palette.textPrimary,
+              ),
+            ),
+          ),
+        ],
+      ),
+      content: Column(
+        mainAxisSize: MainAxisSize.min,
+        children: [
+          TextField(
+            key: const ValueKey('unlock_vault_pin_field'),
+            controller: _pinCtrl,
+            keyboardType: TextInputType.number,
+            obscureText: true,
+            autofocus: true,
+            decoration: InputDecoration(
+              hintText: 'Enter Vault PIN',
+              errorText: _errorMsg,
+              prefixIcon: const Icon(Icons.key_rounded),
+            ),
+          ),
+        ],
+      ),
+      actions: [
+        TextButton(
+          onPressed: () => Navigator.of(context).pop(false),
+          child: const Text('Cancel'),
+        ),
+        FilledButton(
+          key: const ValueKey('unlock_vault_confirm_btn'),
+          onPressed: () {
+            if (widget.viewModel.verifyAndUnlockVault(_pinCtrl.text)) {
+              Navigator.of(context).pop(true);
+            } else {
+              setState(() => _errorMsg = 'Incorrect PIN');
+            }
+          },
+          child: const Text('Unlock'),
+        ),
+      ],
+    );
+  }
+}
+
+class _RenameSavedRecordDialog extends StatefulWidget {
+  const _RenameSavedRecordDialog({required this.initialTitle});
+
+  final String initialTitle;
+
+  @override
+  State<_RenameSavedRecordDialog> createState() =>
+      _RenameSavedRecordDialogState();
+}
+
+class _RenameSavedRecordDialogState extends State<_RenameSavedRecordDialog> {
+  late final TextEditingController _ctrl =
+      TextEditingController(text: widget.initialTitle);
+
+  @override
+  void dispose() {
+    _ctrl.dispose();
+    super.dispose();
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    return AlertDialog(
+      key: const ValueKey('rename_record_dialog'),
+      title: const Text('Rename Saved Media'),
+      content: TextField(
+        key: const ValueKey('rename_record_input'),
+        controller: _ctrl,
+        autofocus: true,
+        decoration: const InputDecoration(hintText: 'Enter new title'),
+      ),
+      actions: [
+        TextButton(
+          onPressed: () => Navigator.of(context).pop(),
+          child: const Text('Cancel'),
+        ),
+        FilledButton(
+          key: const ValueKey('rename_record_save_btn'),
+          onPressed: () => Navigator.of(context).pop(_ctrl.text),
+          child: const Text('Save'),
+        ),
+      ],
     );
   }
 }

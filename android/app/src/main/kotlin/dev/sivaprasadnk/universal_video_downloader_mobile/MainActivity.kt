@@ -3,9 +3,12 @@ package dev.sivaprasadnk.universal_video_downloader_mobile
 import android.Manifest
 import android.app.Activity
 import android.app.DownloadManager
+import android.app.PictureInPictureParams
 import android.content.Context
 import android.content.Intent
 import android.content.pm.PackageManager
+import android.net.ConnectivityManager
+import android.net.NetworkCapabilities
 import android.net.Uri
 import android.os.Build
 import android.os.Bundle
@@ -213,6 +216,107 @@ class MainActivity : FlutterActivity() {
                             runOnUiThread { result.success(thumbPath) }
                         } catch (_: Exception) {
                             runOnUiThread { result.success(null) }
+                        }
+                    }
+                }
+
+                "isWifiConnected" -> {
+                    try {
+                        val cm = getSystemService(Context.CONNECTIVITY_SERVICE) as? ConnectivityManager
+                        val isWifi = if (cm == null) {
+                            true
+                        } else if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) {
+                            val net = cm.activeNetwork
+                            val caps = if (net != null) cm.getNetworkCapabilities(net) else null
+                            caps?.hasTransport(NetworkCapabilities.TRANSPORT_WIFI) == true ||
+                                caps?.hasTransport(NetworkCapabilities.TRANSPORT_ETHERNET) == true
+                        } else {
+                            @Suppress("DEPRECATION")
+                            cm.activeNetworkInfo?.type == ConnectivityManager.TYPE_WIFI
+                        }
+                        result.success(isWifi)
+                    } catch (_: Exception) {
+                        result.success(true)
+                    }
+                }
+
+                "enterPictureInPicture" -> {
+                    try {
+                        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+                            val params = PictureInPictureParams.Builder().build()
+                            val ok = enterPictureInPictureMode(params)
+                            result.success(ok)
+                        } else {
+                            result.success(false)
+                        }
+                    } catch (_: Exception) {
+                        result.success(false)
+                    }
+                }
+
+                "getVideoDurationMs" -> {
+                    val videoPath = call.argument<String>("videoPath")
+                    if (videoPath.isNullOrBlank()) {
+                        result.success(0)
+                        return@setMethodCallHandler
+                    }
+                    ioExecutor.execute {
+                        val dur = NativeMediaProcessor.getVideoDurationMs(videoPath)
+                        runOnUiThread { result.success(dur) }
+                    }
+                }
+
+                "extractAudioFromVideo" -> {
+                    val videoPath = call.argument<String>("videoPath")
+                    val outputPath = call.argument<String>("outputPath")
+                    if (videoPath.isNullOrBlank() || outputPath.isNullOrBlank()) {
+                        result.error("INVALID_ARGS", "Missing videoPath or outputPath", null)
+                        return@setMethodCallHandler
+                    }
+                    ioExecutor.execute {
+                        try {
+                            NativeMediaProcessor.extractAudioFromVideo(videoPath, outputPath)
+                            runOnUiThread { result.success(true) }
+                        } catch (e: Exception) {
+                            try {
+                                File(outputPath).delete()
+                            } catch (_: Exception) {
+                            }
+                            runOnUiThread {
+                                result.error("AUDIO_EXTRACT_FAILED", e.message ?: "Failed to extract audio", null)
+                            }
+                        }
+                    }
+                }
+
+                "trimVideoClip" -> {
+                    val videoPath = call.argument<String>("videoPath")
+                    val outputPath = call.argument<String>("outputPath")
+                    val startMs = (call.argument<Number>("startMs")?.toLong()) ?: 0L
+                    val endMs = (call.argument<Number>("endMs")?.toLong()) ?: 0L
+                    val container = call.argument<String>("container") ?: "mp4"
+                    if (videoPath.isNullOrBlank() || outputPath.isNullOrBlank() || endMs <= startMs) {
+                        result.error("INVALID_ARGS", "Invalid trim parameters", null)
+                        return@setMethodCallHandler
+                    }
+                    ioExecutor.execute {
+                        try {
+                            NativeMediaProcessor.trimVideoClip(
+                                videoPath = videoPath,
+                                outputPath = outputPath,
+                                startMs = startMs,
+                                endMs = endMs,
+                                container = container
+                            )
+                            runOnUiThread { result.success(true) }
+                        } catch (e: Exception) {
+                            try {
+                                File(outputPath).delete()
+                            } catch (_: Exception) {
+                            }
+                            runOnUiThread {
+                                result.error("TRIM_FAILED", e.message ?: "Failed to trim video", null)
+                            }
                         }
                     }
                 }

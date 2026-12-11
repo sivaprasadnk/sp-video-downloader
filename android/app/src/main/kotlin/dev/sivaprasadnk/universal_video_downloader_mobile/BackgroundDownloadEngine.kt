@@ -1019,12 +1019,17 @@ object BackgroundDownloadEngine {
         safeDelete(sourceTempFile)
 
         val finalSizeBytes = savedLibFile.length()
-        val savedToGallery = NativeMediaProcessor.saveMediaToGallery(
-            context = appCtx,
-            filePath = savedLibFile.absolutePath,
-            fileName = finalFileName,
-            extLower = container
-        )
+        val shouldSaveToGallery = payload.optBoolean("saveToGallery", true)
+        val savedToGallery = if (shouldSaveToGallery) {
+            NativeMediaProcessor.saveMediaToGallery(
+                context = appCtx,
+                filePath = savedLibFile.absolutePath,
+                fileName = finalFileName,
+                extLower = container
+            )
+        } else {
+            false
+        }
 
         var publicDownloadsUri: String? = null
         if (!savedToGallery) {
